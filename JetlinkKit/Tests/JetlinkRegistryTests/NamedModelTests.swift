@@ -53,7 +53,7 @@ struct KnownCatalogTests {
     let registry = Registry(layout: tmp.layout, session: MockNet([:]).session)
     let catalog = await registry.catalog().withKnownModels()
     #expect(catalog.models.map(\.name).prefix(3) == ["N16 Nav (carrot)", "LS2 Nav (carrot)", "BM Nav (carrot)"])
-    for (name, prefix, bytes) in [("LS2 Nav (carrot)", "12f8356d0e96f280", Int64(791_023_125)), ("BM Nav (carrot)", "a5ee04acf37a3528", Int64(1_786_430_748))] {
+    for (name, prefix, bytes) in [("LS2 Nav (carrot)", "12f8356d0e96f280", Int64(791_023_125)), ("BM Nav (carrot)", "a5ee04acf37a3528", Int64(1_786_430_748)), ("N16 KR (carrot)", "ef9d0126304bb42d", Int64(814_591_107))] {
       let row = try #require(catalog.models.first { $0.name == name })
       #expect(row.sha256?.hasPrefix(prefix) == true && row.bytes == bytes && row.folder == "Carrot")
       let pointer = try await registry.resolve(ref: row.ref)

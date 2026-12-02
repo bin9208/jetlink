@@ -641,6 +641,14 @@ public enum KnownModels {
       sha256: "a5ee04acf37a3528c04f601358c2457fd0970c8c550af16c23f8010c857df8de", bytes: 1_786_430_748,
       name: "BM Nav (carrot)", shortName: "BM-Nav",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=a9bf9e3ef7304fdb8f6d144d19fd59bb&fid=a9bf9e3ef7304fdb8f6d144d19fd59bb&open=normal&ep="),
+    // N16 fine-tuned on Korean drives (941 segments, own and other users'):
+    // only the policy, on human-driven turns and lane changes and toward the
+    // lane centre it sees elsewhere; same graph and I/O as N16. Curve sim:
+    // sharp-curve steering 0.49 -> 0.15 m inside the lane centre, jitter -11%.
+    Known(
+      sha256: "ef9d0126304bb42d764a52019128cfdb99d29e7b34d792030063e8bcec1dcd1f", bytes: 814_591_107,
+      name: "N16 KR (carrot)", shortName: "N16-KR",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=48e658fe90df421683ccc2b04e1c2a0c&fid=48e658fe90df421683ccc2b04e1c2a0c&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
