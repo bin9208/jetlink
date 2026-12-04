@@ -116,8 +116,10 @@ final class AuxHub: @unchecked Sendable {
   /// lane and BSD models never left the comma's CPU. Should they slow the
   /// driving frames past this, shedding takes them off again by itself.
   static let slowFrameUs: UInt32 = 44_000
-  /// Upload pieces past this are refused (a model is ~10 MB).
-  static let maxModelBytes: Int64 = 64 << 20
+  /// Upload pieces past this are refused. The lane and BSD models are ~10 MB;
+  /// the carrot recognizer (lane colour/type, stop line, obstacles; fp16
+  /// weights) is ~110 MB.
+  static let maxModelBytes: Int64 = 256 << 20
 
   private let backend: any AuxBackend
   private let directory: URL
