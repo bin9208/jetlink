@@ -40,7 +40,7 @@ extension OrtBackend {
       try fm.createDirectory(at: cpuDir, withIntermediateDirectories: true)
       // Its probes would have to cross the chunks, and in one piece the
       // NPU's compile does not fit a 12 GB phone (carrot.57).
-      if layout == .hexagonWhole, Files.size(of: model) >= CoreMLPreparation.chunkFrom {
+      if layout == .hexagonWhole, Files.size(of: model) >= CoreMLPreparation.deviceChunkFrom {
         return ["probe: not for a model the NPU takes in chunks"]
       }
       progress("probe: preparing")

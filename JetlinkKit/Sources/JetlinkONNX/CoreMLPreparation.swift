@@ -395,12 +395,42 @@ public enum CoreMLPreparation {
 
   /// A part whose initializers' raw_data add up to this many bytes or more
   /// keeps them in `<name>.onnx.data` beside it, for the Hexagon NPU's layout.
-  public static let externalWeightsFrom: Int64 = 1 << 30
+  /// carrot.57 set 1 GiB for the 1.76 GB models; the ~800 MB ones (N16, N16
+  /// KR, LS2 Nav) then kept theirs on onnxruntime's heap through QNN's compile:
+  /// an 8 GB tablet (Lenovo TB378FC, 7.3 GB) went from 4.3 GB free to 0.7 GB at
+  /// 20 s with the app at 2.0 GB, and 8 GB phones were ended there (carrot.66).
+  public static let externalWeightsFrom: Int64 = 256 << 20
 
   /// A model with this many bytes of weights or more goes to the Hexagon NPU
   /// in chunks (`Split.chunks`) of about `chunkWeights` each.
   public static let chunkFrom: Int64 = 1 << 30
   public static let chunkWeights: Int64 = 512 << 20
+
+  /// On a device with less than `lowMemoryTotal` of RAM (8 GB phones and
+  /// tablets report about 7.3 GB), models from `lowMemoryChunkFrom` go in
+  /// chunks too: N16's 814 MB in two of about 400 MB, so QNN's compile holds
+  /// half of it at a time. 12 GB devices keep one piece and one NPU call.
+  public static let lowMemoryTotal: Int64 = 10 << 30
+  public static let lowMemoryChunkFrom: Int64 = 600 << 20
+
+  /// `chunkFrom` for a device with `total` bytes of RAM (nil: unknown).
+  public static func chunkFrom(deviceMemory total: Int64?) -> Int64 {
+    guard let total, total > 0, total < lowMemoryTotal else { return chunkFrom }
+    return lowMemoryChunkFrom
+  }
+
+  /// `chunkFrom` for this device, from /proc/meminfo's MemTotal.
+  public static var deviceChunkFrom: Int64 { chunkFrom(deviceMemory: deviceMemoryTotal()) }
+
+  /// The device's RAM in bytes from /proc/meminfo, or nil where there is none.
+  public static func deviceMemoryTotal(_ meminfo: String = "/proc/meminfo") -> Int64? {
+    guard let text = try? String(contentsOfFile: meminfo, encoding: .utf8) else { return nil }
+    for line in text.split(separator: "\n") where line.hasPrefix("MemTotal:") {
+      let kb = line.dropFirst("MemTotal:".count).split(whereSeparator: { $0 == " " || $0 == "\t" }).first.flatMap { Int64($0) }
+      return kb.map { $0 * 1024 }
+    }
+    return nil
+  }
 
   /// "chunk1", "chunk2", ...: the parts of a chunked model, run in that order.
   public static func chunkName(_ index: Int) -> String { "chunk\(index + 1)" }

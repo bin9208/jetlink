@@ -69,7 +69,9 @@ public struct ONNXPreparer: ModelPreparer {
   public func prepare(model: URL, into directory: URL, layout: CoreMLPreparation.Layout, cacheKey: @escaping (String) -> String) throws
     -> PreparedModel
   {
-    let report = try CoreMLPreparation.prepare(source: model, into: directory, layout: layout, cacheKey: cacheKey, experiments: experiments)
+    let report = try CoreMLPreparation.prepare(
+      source: model, into: directory, layout: layout, cacheKey: cacheKey, experiments: experiments,
+      chunkFrom: CoreMLPreparation.deviceChunkFrom)
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"

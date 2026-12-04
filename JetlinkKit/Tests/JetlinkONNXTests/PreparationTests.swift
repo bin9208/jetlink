@@ -230,6 +230,28 @@ import Testing
     print("prepared in \(Date().timeIntervalSince(start)) s: \(report)")
   }
 
+  /// 8 GB devices (about 7.3 GB reported) take ~800 MB models in chunks;
+  /// 12 GB ones, and an unknown device, keep the 1 GiB threshold.
+  @Test func lowMemoryDevicesChunkTheEightHundredMegabyteModels() throws {
+    let gib: Int64 = 1 << 30
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: 7_838_000_000) == CoreMLPreparation.lowMemoryChunkFrom)
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: 11 * gib) == CoreMLPreparation.chunkFrom)
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: nil) == CoreMLPreparation.chunkFrom)
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: 0) == CoreMLPreparation.chunkFrom)
+    // N16 (814 MB of weights): two chunks on an 8 GB device
+    let n16: Int64 = 814_000_000
+    #expect(n16 >= CoreMLPreparation.lowMemoryChunkFrom && n16 < CoreMLPreparation.chunkFrom)
+    #expect((n16 + CoreMLPreparation.chunkWeights - 1) / CoreMLPreparation.chunkWeights == 2)
+    // and its weights beside it on every device
+    #expect(n16 >= CoreMLPreparation.externalWeightsFrom)
+    let dir = try TemporaryDirectory()
+    let meminfo = dir.url.appendingPathComponent("meminfo")
+    try "MemTotal:        7654321 kB\nMemFree:          123456 kB\n".write(to: meminfo, atomically: true, encoding: .utf8)
+    let total = try #require(CoreMLPreparation.deviceMemoryTotal(meminfo.path))
+    #expect(total == Int64(7_654_321) * 1024)
+    #expect(CoreMLPreparation.deviceMemoryTotal(dir.url.appendingPathComponent("none").path) == nil)
+  }
+
   /// The Hexagon NPU's layout with the weights in a file of their own: the
   /// same model with each initializer of 1 KB or more moved to
   /// model.onnx.data at an aligned offset, byte for byte. Below the
