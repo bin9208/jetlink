@@ -651,6 +651,15 @@ public enum KnownModels {
       sha256: "0177e26f802e1a03dcf5813afa78061bcb15ba06a389d684e4d200cc45766c51", bytes: 814_591_107,
       name: "N16 KR v3 (carrot)", shortName: "N16-KR3",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=9c8b998595854b079f2e602413defa08&fid=9c8b998595854b079f2e602413defa08&open=normal&ep="),
+    // v5: retrained for comma's redrawn map (md MapCarHeading 2 +
+    // NavModelCommand 0 required, else the map input does not match). Sharp
+    // curves get lane-centre targets from one confident line, a jitter loss,
+    // and v4's human low-speed junction turns. Curve sim 25 m inside the lane
+    // centre: phev10 0.74 (N16) -> 0.49 (v3) -> 0.29 m, phev64 0.59 -> 0.46 m.
+    Known(
+      sha256: "479ab23e959685058272f45bc2b87ff3b2314f92f712ef87a5a8fae2782456c5", bytes: 814_591_107,
+      name: "N16 KR v5 (carrot)", shortName: "N16-KR5",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=ec8b9abb6b5d427b9989c723c326d71e&fid=ec8b9abb6b5d427b9989c723c326d71e&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
