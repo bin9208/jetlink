@@ -107,21 +107,24 @@ public enum CoreMLPreparation {
     case normGuardHot192 = "norm-guard-hot-192"
     /// The same, peak 240: closest under fp16's square (65504).
     case normGuardHot240 = "norm-guard-hot-240"
+    /// A model in chunks (`chunkFrom` and up) in three rather than one per
+    /// `chunkWeights`: one NPU call fewer, ~590 MB a compile. carrot.59's
+    /// chunks-2 (~880 MB) took a Galaxy Tab S9 to 0.4 GB free and Android
+    /// ended the app. BMRLNAP in four ran 57.9 ms a frame there (carrot.58).
+    case chunks3 = "chunks-3"
+    /// A ConvNeXt MLP's Gelu between its two Gemms on their [N, C] with no
+    /// reshape either side (`flatElementwiseBetweenGemms`): the same values,
+    /// two Reshapes a block fewer; the Gemm rewrite's reshape_out was 12% of
+    /// N16's NPU cycles on a Galaxy Tab S9 (carrot.24). Out of the sweep: on
+    /// the Tab S9 BMRLNAP ran 121 ms with it against 58 without (carrot.60);
+    /// QNN fuses each Gemm with its reshape, and lost that.
+    case flatGelu = "flat-gelu"
+    /// ConvNeXt's layer scale in fc2's weight and bias (`foldLayerScale`):
+    /// the Muls were 11.7% of BMRLNAP's NPU cycles on a Galaxy Tab S9
+    /// (carrot.59); each scaled weight rounds once more in fp16.
+    case foldLayerScale = "fold-layer-scale"
 
     public static func < (a: Experiment, b: Experiment) -> Bool { a.rawValue < b.rawValue }
-
-    /// The guards that pick N16's norms by name (`Patches.n16HotNorms`).
-    public static let hotNormGuards: Set<Experiment> = [.normGuardHot224, .normGuardHot192, .normGuardHot240]
-
-    /// What a model is prepared with: the hot-norm guards for N16 alone, so
-    /// another model whose norms happen to share those names keeps the shipped
-    /// graph. The main app turns norm-guard-hot-192 on by default on an 8 Elite
-    /// (carrot.54). A phone names each model by its sha256's first 16 hex; a
-    /// file named otherwise (a PC check, JETLINK_PREPARE) keeps what was asked.
-    public static func applicable(_ set: Set<Experiment>, modelStem: String) -> Set<Experiment> {
-      let bySha = modelStem.count == 16 && modelStem.allSatisfy(\.isHexDigit)
-      return !bySha || modelStem == Patches.n16Stem ? set : set.subtracting(hotNormGuards)
-    }
 
     /// "fold+int8", or "none".
     public static func name(_ set: Set<Experiment>) -> String {
@@ -131,11 +134,18 @@ public enum CoreMLPreparation {
     /// What the sweep tries: the precision candidates for an 8 Elite's N16
     /// (carrot.50-test). The vision-prescale ones (carrot.48) were for an
     /// 8 Gen 2's speed and stay switchable but out of the sweep.
-    public static let swept: [Experiment] = [.normGuard224, .normGuardRes224, .normGuardHot224, .normGuardHot192, .normGuardHot240]
+    /// carrot.60-test: the speed candidates for a 1.7 GB model on an 8 Gen 2
+    /// (BMRLNAP 57.9 ms in four chunks; by carrot.59's profile layer_norm
+    /// 20.5%, gelu 19.9%, the Gemms 19.3%, mul 11.7%, the prescales 7.6%),
+    /// and the vision prescale left out or folded, which an 8 Gen 2's N16
+    /// did not need for speed but did for precision (carrot.48).
+    /// carrot.61-test: flat-gelu is out (121 ms against 58, carrot.60), and
+    /// fold-vision-prescale (no faster than leaving it out).
+    public static let swept: [Experiment] = [.foldLayerScale, .chunks3, .noVisionPrescale]
 
-    /// None, then each swept experiment alone.
+    /// None, then each swept experiment alone, then all three together.
     public static var combinations: [Set<Experiment>] {
-      [[]] + swept.map { [$0] }
+      [[]] + swept.map { [$0] } + [[.foldLayerScale, .chunks3, .noVisionPrescale]]
     }
   }
 
@@ -148,6 +158,8 @@ public enum CoreMLPreparation {
     /// `len(t.raw_data)` the same way, so a tensor kept in the typed fields
     /// counts as 0.
     public let weightBytes: Int64
+    /// `<name>.onnx.data` when the weights went there (`externalWeightsFrom`).
+    public var dataURL: URL? = nil
   }
 
   public struct Report: Sendable, Equatable {
@@ -193,6 +205,10 @@ public enum CoreMLPreparation {
     public var stateIO: Int = 0
     /// Weights made int8 (`int8Weights`); 0 unless asked for.
     public var int8Weights: Int = 0
+    /// Gelus left between two Gemms on their [N, C] (`flat-gelu`).
+    public var flatGelus: Int = 0
+    /// Layer scales taken into fc2 (`fold-layer-scale`).
+    public var layerScales: Int = 0
     /// The tensors made graph outputs for a probe, in graph order, with the
     /// op that writes each (`Patches.addProbes`); empty unless asked for.
     public var probes: [(name: String, op: String)] = []
@@ -219,13 +235,15 @@ public enum CoreMLPreparation {
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)? = nil,
     probes: ProbeRequest? = nil,
-    experiments: Set<Experiment> = []
+    experiments: Set<Experiment> = [],
+    externalWeightsFrom: Int64 = CoreMLPreparation.externalWeightsFrom,
+    chunkFrom: Int64 = CoreMLPreparation.chunkFrom
   ) throws -> Report {
     let data = try Data(contentsOf: source, options: .alwaysMapped)
-    let experiments = Experiment.applicable(experiments, modelStem: source.deletingPathExtension().lastPathComponent)
     return try data.withUnsafeBytes { buf in
       try prepare(
-        Source(bytes: buf), into: directory, layout: layout, cacheKey: cacheKey, progress: progress, probes: probes, experiments: experiments)
+        Source(bytes: buf), into: directory, layout: layout, cacheKey: cacheKey, progress: progress, probes: probes, experiments: experiments,
+        externalWeightsFrom: externalWeightsFrom, chunkFrom: chunkFrom)
     }
   }
 
@@ -234,7 +252,9 @@ public enum CoreMLPreparation {
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)?,
     probes probeRequest: ProbeRequest? = nil,
-    experiments: Set<Experiment> = []
+    experiments: Set<Experiment> = [],
+    externalWeightsFrom: Int64,
+    chunkFrom: Int64
   ) throws -> Report {
     var (model, g) = try Decode.preparable(src)
 
@@ -248,11 +268,19 @@ public enum CoreMLPreparation {
     }
     var gathers = 0
     var gemms = 0
+    var flatGelus = 0
+    var layerScales = 0
     var tiles = 0
     var int8 = 0
     if layout != .plain {
       gathers = try Patches.normalizeGatherIndices(&g, src)
       gemms = try Patches.gemmWithTransposedWeight(&g, src)
+      if layout == .hexagonWhole && experiments.contains(.flatGelu) {
+        flatGelus = Patches.flatElementwiseBetweenGemms(&g)
+      }
+      if layout == .hexagonWhole && experiments.contains(.foldLayerScale) {
+        layerScales = try Patches.foldLayerScale(&g, src)
+      }
       tiles = try Patches.expandToTile(&g, src)
     }
     var norms = 0
@@ -316,11 +344,22 @@ public enum CoreMLPreparation {
     model.graph = g
 
     var parts: [(name: String, model: Model)]
+    var chunked = false
     switch layout {
     case .split:
       let (vision, policy) = try Split.visionPolicy(model)
       parts = [("vision", vision), ("policy", policy)]
-    case .whole, .aneWhole, .hexagonWhole, .plain:
+    case .hexagonWhole:
+      // carrot.57 kept onnxruntime's copy of a 1.76 GB model off the heap, and
+      // QNN's compile alone still took the Tab S9 Ultra's 5 GB free to 0.4 GB
+      // and Android ended the app (LOW_MEMORY). In chunks of about
+      // `chunkWeights`, compiled one at a time, it holds a chunk's share.
+      let weights = g.initializers.reduce(Int64(0)) { $0 + Int64($1.raw?.count ?? 0) }
+      let count = weights < chunkFrom ? 1 : experiments.contains(.chunks3) ? 3 : Int((weights + chunkWeights - 1) / chunkWeights)
+      let chunks = try Split.chunks(model, count: count)
+      chunked = chunks.count > 1
+      parts = chunked ? chunks.enumerated().map { (chunkName($0.offset), $0.element) } : [("model", model)]
+    case .whole, .aneWhole, .plain:
       parts = [("model", model)]
     }
     for i in parts.indices where layout != .plain {
@@ -328,7 +367,16 @@ public enum CoreMLPreparation {
       parts[i].model.props.removeAll { $0.key == cacheKeyProp || $0.key == "CACHE_KEY" }
       parts[i].model.props.append(Prop(raw: nil, key: cacheKeyProp, value: cacheKey(parts[i].name)))
     }
-    let reported = try write(parts, src, into: directory, progress: progress)
+    // The Hexagon NPU's compile is onnxruntime and QNN in the app's own
+    // process. With a 1.76 GB model's weights inside model.onnx, onnxruntime
+    // held all of them on the heap (1715 MB measured with 1.29.0) beside QNN's
+    // copy and the compiled context, and 12 GB phones died compiling it
+    // (Fold 7 and Tab S9 Ultra, BMRLNAP v3). In a file of their own,
+    // onnxruntime maps them instead (40 MB on the heap). The graph and the
+    // weights stay byte for byte the same; smaller models keep one file.
+    // Chunks keep theirs beside them too, whatever their size.
+    let external = layout == .hexagonWhole ? (chunked ? 0 : externalWeightsFrom) : nil
+    let reported = try write(parts, src, into: directory, externalFrom: external, progress: progress)
     var report = Report(
       stripped: stripped, retypedImages: retyped, gathers: gathers, gemms: gemms, tiles: tiles,
       norms: norms, heads: heads, masks: masks, parts: reported)
@@ -339,22 +387,103 @@ public enum CoreMLPreparation {
     report.gelus = gelus
     report.stateIO = stateIO
     report.int8Weights = int8
+    report.flatGelus = flatGelus
+    report.layerScales = layerScales
     report.probes = probed
     return report
   }
 
-  /// Encodes each part and streams it to `<name>.onnx` in `directory`; on a
-  /// failure, the files already written go.
+  /// A part whose initializers' raw_data add up to this many bytes or more
+  /// keeps them in `<name>.onnx.data` beside it, for the Hexagon NPU's layout.
+  /// carrot.57 set 1 GiB for the 1.76 GB models; the ~800 MB ones (N16, N16
+  /// KR, LS2 Nav) then kept theirs on onnxruntime's heap through QNN's compile:
+  /// an 8 GB tablet (Lenovo TB378FC, 7.3 GB) went from 4.3 GB free to 0.7 GB at
+  /// 20 s with the app at 2.0 GB, and 8 GB phones were ended there (carrot.66).
+  public static let externalWeightsFrom: Int64 = 256 << 20
+
+  /// A model with this many bytes of weights or more goes to the Hexagon NPU
+  /// in chunks (`Split.chunks`) of about `chunkWeights` each.
+  public static let chunkFrom: Int64 = 1 << 30
+  public static let chunkWeights: Int64 = 512 << 20
+
+  /// On a device with less than `lowMemoryTotal` of RAM (8 GB phones and
+  /// tablets report about 7.3 GB), models from `lowMemoryChunkFrom` go in
+  /// chunks too: N16's 814 MB in two of about 400 MB, so QNN's compile holds
+  /// half of it at a time. 12 GB devices keep one piece and one NPU call.
+  public static let lowMemoryTotal: Int64 = 10 << 30
+  public static let lowMemoryChunkFrom: Int64 = 600 << 20
+
+  /// `chunkFrom` for a device with `total` bytes of RAM (nil: unknown).
+  public static func chunkFrom(deviceMemory total: Int64?) -> Int64 {
+    guard let total, total > 0, total < lowMemoryTotal else { return chunkFrom }
+    return lowMemoryChunkFrom
+  }
+
+  /// `chunkFrom` for this device, from /proc/meminfo's MemTotal.
+  public static var deviceChunkFrom: Int64 { chunkFrom(deviceMemory: deviceMemoryTotal()) }
+
+  /// The device's RAM in bytes from /proc/meminfo, or nil where there is none.
+  public static func deviceMemoryTotal(_ meminfo: String = "/proc/meminfo") -> Int64? {
+    guard let text = try? String(contentsOfFile: meminfo, encoding: .utf8) else { return nil }
+    for line in text.split(separator: "\n") where line.hasPrefix("MemTotal:") {
+      let kb = line.dropFirst("MemTotal:".count).split(whereSeparator: { $0 == " " || $0 == "\t" }).first.flatMap { Int64($0) }
+      return kb.map { $0 * 1024 }
+    }
+    return nil
+  }
+
+  /// "chunk1", "chunk2", ...: the parts of a chunked model, run in that order.
+  public static func chunkName(_ index: Int) -> String { "chunk\(index + 1)" }
+
+  /// Whether `name` is a chunk's part name.
+  public static func isChunk(_ name: String) -> Bool {
+    name.hasPrefix("chunk") && Int(name.dropFirst(5)) != nil
+  }
+
+  /// A tensor's raw_data this short stays inline, as onnx's
+  /// convert_model_to_external_data leaves tensors under its size_threshold.
+  static let externalTensorFrom = 1024
+
+  /// Each tensor's offset in the data file is a multiple of this, a page on
+  /// any phone, so onnxruntime can map it where it lies.
+  static let externalAlignment = 16384
+
+  /// The name of a part's external data file, beside `<name>.onnx`.
+  public static func externalDataName(_ part: String) -> String { "\(part).onnx.data" }
+
+  /// Moves the raw_data of every initializer at least `externalTensorFrom`
+  /// long into one data stream, each at an aligned offset, and points the
+  /// tensors at it. Returns the model left and the stream.
+  static func externalize(_ model: Model, location: String, _ src: Source) -> (model: Model, data: Encoded) {
+    var model = model
+    var data = Encoded()
+    for i in model.graph!.initializers.indices {
+      guard let raw = model.graph!.initializers[i].raw, raw.count >= externalTensorFrom else { continue }
+      let pad = (externalAlignment - data.count % externalAlignment) % externalAlignment
+      data.bytes(repeatElement(UInt8(0), count: pad))
+      let offset = data.count
+      Encode.data(raw, &data, src)
+      model.graph!.initializers[i].raw = nil
+      model.graph!.initializers[i].movedTo = Tensor.ExternalData(location: location, offset: offset, length: raw.count)
+    }
+    return (model, data)
+  }
+
+  /// Encodes each part and streams it to `<name>.onnx` in `directory`, a part
+  /// with `externalFrom` bytes of weights or more with them in
+  /// `<name>.onnx.data`; on a failure, the files already written go.
   private static func write(
-    _ parts: [(name: String, model: Model)], _ src: Source, into directory: URL, progress: ((Double) -> Void)?
+    _ parts: [(name: String, model: Model)], _ src: Source, into directory: URL, externalFrom: Int64? = nil, progress: ((Double) -> Void)?
   ) throws -> [Part] {
     let encoded = parts.map { part in
-      (
-        name: part.name, bytes: Encode.model(part.model, src),
-        weights: part.model.graph!.initializers.reduce(Int64(0)) { $0 + Int64($1.raw?.count ?? 0) }
-      )
+      let weights = part.model.graph!.initializers.reduce(Int64(0)) { $0 + Int64($1.raw?.count ?? 0) }
+      if let externalFrom, weights >= externalFrom {
+        let (model, data) = externalize(part.model, location: externalDataName(part.name), src)
+        return (name: part.name, bytes: Encode.model(model, src), data: Optional(data), weights: weights)
+      }
+      return (name: part.name, bytes: Encode.model(part.model, src), data: nil as Encoded?, weights: weights)
     }
-    let total = max(1, encoded.reduce(0) { $0 + $1.bytes.count })
+    let total = max(1, encoded.reduce(0) { $0 + $1.bytes.count + ($1.data?.count ?? 0) })
 
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     var done = 0
@@ -362,6 +491,17 @@ public enum CoreMLPreparation {
     var reported: [Part] = []
     do {
       for part in encoded {
+        var dataURL: URL?
+        if let data = part.data {
+          let url = directory.appendingPathComponent(externalDataName(part.name))
+          written.append(url)
+          let base = done
+          try PartWriter.write(data, src, to: url) { bytes in
+            progress?(Double(base + bytes) / Double(total))
+          }
+          done += data.count
+          dataURL = url
+        }
         let url = directory.appendingPathComponent("\(part.name).onnx")
         written.append(url)
         let base = done
@@ -369,7 +509,7 @@ public enum CoreMLPreparation {
           progress?(Double(base + bytes) / Double(total))
         }
         done += part.bytes.count
-        reported.append(Part(name: part.name, url: url, weightBytes: part.weights))
+        reported.append(Part(name: part.name, url: url, weightBytes: part.weights, dataURL: dataURL))
       }
     } catch {
       for url in written {
@@ -472,6 +612,36 @@ final class PartWriter {
     }
   }
 
+  /// Output rows j0..<j1 of a band, `rows` elements each, times scale[j], in
+  /// fp32 and rounded back: what numpy's (w.astype(float32) * s).astype(w.dtype) gives.
+  static func scaleRows(
+    _ band: UnsafeMutableRawPointer, rows: Int, from j0: Int, to j1: Int, _ scale: [Float], elementSize: Int
+  ) throws {
+    guard scale.count >= j1 else { throw OnnxError("a row scale has \(scale.count) values where \(j1) rows need one") }
+    switch elementSize {
+    case 2:
+      let p = band.assumingMemoryBound(to: UInt16.self)
+      for r in 0..<(j1 - j0) {
+        let s = scale[j0 + r]
+        for k in 0..<rows {
+          let i = r * rows + k
+          p[i] = Float16(Float(Float16(bitPattern: UInt16(littleEndian: p[i]))) * s).bitPattern.littleEndian
+        }
+      }
+    case 4:
+      let p = band.assumingMemoryBound(to: UInt32.self)
+      for r in 0..<(j1 - j0) {
+        let s = scale[j0 + r]
+        for k in 0..<rows {
+          let i = r * rows + k
+          p[i] = (Float(bitPattern: UInt32(littleEndian: p[i])) * s).bitPattern.littleEndian
+        }
+      }
+    default:
+      throw OnnxError("a row scale on \(elementSize)-byte elements")
+    }
+  }
+
   /// Writes the [cols, rows] transpose of a row-major [rows, cols] matrix, a
   /// block of output rows at a time. Each block reads a narrow column band
   /// of every source row, so the reads stay sequential within a row.
@@ -503,6 +673,9 @@ final class PartWriter {
               (to + ((j - j0) * rows + i) * size).copyMemory(from: from + (i * cols + j) * size, byteCount: size)
             }
           }
+        }
+        if let scale = t.rowScale {
+          try PartWriter.scaleRows(to, rows: rows, from: j0, to: j1, scale, elementSize: size)
         }
         let n = (j1 - j0) * rowBytes
         let band = UnsafeRawBufferPointer(start: to, count: n)

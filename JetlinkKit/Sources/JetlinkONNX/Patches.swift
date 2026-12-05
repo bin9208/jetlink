@@ -109,8 +109,16 @@ enum Patches {
     // producer before its consumers.
     var retyped = Set(sources)
     var casts: [Int] = []
+    // A Cast to uint8 on the uint8 chain changes nothing and goes with the
+    // head Casts: BM Nav (carrot.62) wraps the queued BMRLNAP in N16's
+    // stateful interface and hands the queue's frames to `img` and `big_img`
+    // through Cast(to: UINT8); left in, it would turn the fp16 images back.
+    var identities: [Int] = []
     for (k, node) in g.nodes.enumerated() where node.inputs.contains(where: retyped.contains) {
-      if node.op == "Cast" {
+      if node.op == "Cast", node.attribute("to")?.i == Int64(DataType.uint8) {
+        identities.append(k)
+        retyped.formUnion(node.outputs)
+      } else if node.op == "Cast" {
         casts.append(k)
       } else if layoutOps.contains(node.op) {
         retyped.formUnion(node.outputs)
@@ -141,13 +149,19 @@ enum Patches {
     // removes each cast right after its renames; removing them all after all
     // the renames ends the same, since a rename that reaches a cast only
     // touches a node that is dropped anyway.
-    for k in casts {
+    for k in identities {
+      if let out = g.nodes[k].outputs.first, graphOutputs.contains(out) {
+        throw OnnxError("uint8 Cast \(g.nodes[k].displayName) feeds a graph output; dropping it would rename one")
+      }
+    }
+    let dropped = (casts + identities).sorted()
+    for k in dropped {
       let cast = g.nodes[k]
       if let source = cast.inputs.first, let produced = cast.outputs.first {
         rename(&g, inputs: produced, to: source)
       }
     }
-    for k in casts.reversed() {
+    for k in dropped.reversed() {
       g.nodes.remove(at: k)
     }
 
@@ -258,6 +272,118 @@ enum Patches {
   /// The transposed weights are not made here. Each new initializer is a
   /// recipe over the original's bytes in the mapped file, carried out block
   /// by block when the part is written, so no two are ever in memory at once.
+  /// Ops that act on each element alone, so a reshape around them changes nothing.
+  static let elementwiseUnary: Set<String> = ["Gelu", "Relu", "Sigmoid", "Tanh", "Erf"]
+
+  /// Where `gemmWithTransposedWeight` left a Gemm's output reshaped back to
+  /// [.., C] only for one elementwise op and a reshape to [-1, C] into the
+  /// next Gemm (a ConvNeXt MLP: fc1 -> Gelu -> fc2), the op reads the first
+  /// Gemm's [N, C] and the second Gemm reads the op's: both reshapes go.
+  /// Row-major [.., C] flattened to [-1, C] is the Gemm's own [N, C], so the
+  /// values are the same. Returns how many pairs went.
+  static func flatElementwiseBetweenGemms(_ g: inout Graph) -> Int {
+    var consumers: [String: [Int]] = [:]
+    var producer: [String: Int] = [:]
+    for (k, node) in g.nodes.enumerated() {
+      for name in node.inputs { consumers[name, default: []].append(k) }
+      for name in node.outputs { producer[name] = k }
+    }
+    let outputs = Set(g.outputs.map(\.key))
+    var drop = Set<Int>()
+    var gone = Set<String>()
+    var fused = 0
+    for (k, back) in g.nodes.enumerated() where back.op == "Reshape" && (back.name ?? "").hasSuffix("__reshape_out") {
+      guard let gemmOut = back.inputs.first, let p = producer[gemmOut], g.nodes[p].op == "Gemm",
+        let wide = back.outputs.first, !outputs.contains(wide), let c1 = consumers[wide], c1.count == 1
+      else { continue }
+      let u = c1[0]
+      guard Self.elementwiseUnary.contains(g.nodes[u].op), g.nodes[u].inputs.count == 1, g.nodes[u].outputs.count == 1 else { continue }
+      let unaryOut = g.nodes[u].outputs[0]
+      guard !outputs.contains(unaryOut), let c2 = consumers[unaryOut], c2.count == 1 else { continue }
+      let flat = g.nodes[c2[0]]
+      guard flat.op == "Reshape", (flat.name ?? "").hasSuffix("__reshape_in"), let flatOut = flat.outputs.first,
+        let next = consumers[flatOut], next.allSatisfy({ g.nodes[$0].op == "Gemm" })
+      else { continue }
+      // [-1, C] with the C the Gemm gave: the same stem's shapes
+      g.nodes[u].inputs = [gemmOut]
+      g.nodes[u].outputs = [flatOut]
+      drop.formUnion([k, c2[0]])
+      gone.formUnion([wide, unaryOut])
+      fused += 1
+    }
+    guard fused > 0 else { return 0 }
+    g.nodes = g.nodes.enumerated().filter { !drop.contains($0.offset) }.map(\.element)
+    // the 4-D shapes recorded for the tensors that went, and none for the op's new output
+    g.valueInfo.removeAll { gone.contains($0.key) }
+    dropUnusedInitializers(&g)
+    return fused
+  }
+
+  /// ConvNeXt's layer scale (`gamma * x` after the MLP's fc2) taken into fc2:
+  /// where a Gemm the rewrite gave a transposed weight is reshaped back,
+  /// transposed to NCHW and multiplied by a constant [1, C, 1, 1] (or [C])
+  /// with no other reader on the way, each of the weight's output rows and
+  /// the bias go times their channel's scale (in fp32, rounded back to fp16
+  /// as the weight is written) and the Mul goes. BMRLNAP on a Galaxy Tab S9:
+  /// the Muls were 11.7% of the NPU's cycles (carrot.59's profile). Not the
+  /// same values: each scaled weight rounds once more. Returns how many.
+  static func foldLayerScale(_ g: inout Graph, _ src: Source) throws -> Int {
+    var consumers: [String: [Int]] = [:]
+    var producer: [String: Int] = [:]
+    for (k, node) in g.nodes.enumerated() {
+      for name in node.inputs { consumers[name, default: []].append(k) }
+      for name in node.outputs { producer[name] = k }
+    }
+    let initializers = lastIndexByName(g.initializers)
+    let outputs = Set(g.outputs.map(\.key))
+    func only(_ name: String) -> Int? {
+      guard !outputs.contains(name), let c = consumers[name], c.count == 1 else { return nil }
+      return c[0]
+    }
+    var drop = Set<Int>()
+    var gone = Set<String>()
+    var folded = 0
+    for (m, mul) in g.nodes.enumerated() where mul.op == "Mul" && mul.inputs.count == 2 {
+      // which input is the scale, which the transposed activations
+      guard let si = mul.inputs.firstIndex(where: { initializers[$0] != nil }) else { continue }
+      let scaleName = mul.inputs[si]
+      let x = mul.inputs[1 - si]
+      guard let t = producer[x], g.nodes[t].op == "Transpose", only(x) == m,
+        g.nodes[t].attribute("perm")?.ints == [0, 3, 1, 2],
+        let r = producer[g.nodes[t].inputs[0]], g.nodes[r].op == "Reshape", only(g.nodes[r].outputs[0]) == t,
+        let k = producer[g.nodes[r].inputs[0]], g.nodes[k].op == "Gemm", only(g.nodes[k].outputs[0]) == r,
+        g.nodes[k].inputs.count == 3, g.nodes[k].attribute("transB")?.i == 1,
+        let wi = initializers[g.nodes[k].inputs[1]], let bi = initializers[g.nodes[k].inputs[2]],
+        consumers[g.nodes[k].inputs[1]]?.count == 1, consumers[g.nodes[k].inputs[2]]?.count == 1,
+        consumers[scaleName]?.count == 1,
+        case .transposed(var tr) = g.initializers[wi].raw, tr.rowScale == nil
+      else { continue }
+      let scaleTensor = g.initializers[initializers[scaleName]!]
+      let channels = tr.cols
+      guard scaleTensor.elementCount == channels,
+        scaleTensor.dims == [1, Int64(channels), 1, 1] || scaleTensor.dims == [Int64(channels)]
+      else { continue }
+      let scale = try Elements.floats(Elements.littleEndian(scaleTensor, src), as: scaleTensor.elementType, for: scaleName)
+      let bias = g.initializers[bi]
+      guard bias.elementCount == channels else { continue }
+      let b = try Elements.floats(Elements.littleEndian(bias, src), as: bias.elementType, for: bias.key)
+      tr.rowScale = scale
+      g.initializers[wi].raw = .transposed(tr)
+      g.initializers[bi].raw = .owned(Elements.encode(zip(b, scale).map { $0 * $1 }, as: bias.elementType))
+      g.initializers[bi].typed = [:]
+      // the Transpose writes what the Mul wrote
+      gone.insert(x)
+      g.nodes[t].outputs = mul.outputs
+      drop.insert(m)
+      folded += 1
+    }
+    guard folded > 0 else { return 0 }
+    g.nodes = g.nodes.enumerated().filter { !drop.contains($0.offset) }.map(\.element)
+    g.valueInfo.removeAll { gone.contains($0.key) }
+    dropUnusedInitializers(&g)
+    return folded
+  }
+
   static func gemmWithTransposedWeight(_ g: inout Graph, _ src: Source) throws -> Int {
     let initializers = lastIndexByName(g.initializers)
     var consumers: [String: [Int]] = [:]
@@ -420,7 +546,7 @@ enum Patches {
     for node in g.nodes where node.op == "Mul" && node.inputs.count == 2 && node.inputs[1] == const {
       if let out = node.outputs.first { already.insert(out) }
     }
-    let types = staticTypes(g)
+    let types = inferredTypes(g)
     var new: [Node] = []
     new.reserveCapacity(g.nodes.count + norms.count)
     var scaled: [String: String] = [:]
@@ -599,9 +725,6 @@ enum Patches {
   /// peaked past 128 on a PC over real road frames (past 224, fp16's square,
   /// for 67, 70, 71, 74, 75, 78 and their second copies, and 54); the rest
   /// stay under 8.
-  /// N16's model file stem: its sha256's first 16 hex.
-  static let n16Stem = "01effc679eb46d60"
-
   static let n16HotNorms: Set<String> = Set(
     [54, 57, 63, 66, 67, 70, 71, 74, 75, 78, 86, 89, 90, 93, 94, 97, 98, 101].map { "node_layer_norm_\($0)" })
 
@@ -934,7 +1057,7 @@ enum Patches {
     }
     let lo = "__tanh_gelu_lo", hi = "__tanh_gelu_hi", c1 = "__tanh_gelu_c1", c3 = "__tanh_gelu_c3", one = "__tanh_gelu_one",
       halfName = "__tanh_gelu_half"
-    let types = staticTypes(g)
+    let types = inferredTypes(g)
     for node in g.nodes {
       // fp16 exact Gelu only: an fp32 one keeps its precision as it is
       guard node.op == "Gelu", node.inputs.count == 1, node.outputs.count == 1, (node.attribute("approximate")?.s ?? "none") == "none",
@@ -1009,7 +1132,7 @@ enum Patches {
     for node in g.nodes where node.op == "Mul" && node.inputs.count == 2 && (node.inputs[1] == policyConst || node.inputs[1] == const) {
       if let out = node.outputs.first { scaledByPolicy.insert(out) }
     }
-    let types = staticTypes(g)
+    let types = inferredTypes(g)
     var producer: [String: Int] = [:]
     var uses: [String: Int] = [:]
     for (i, n) in g.nodes.enumerated() {
@@ -1372,7 +1495,7 @@ enum Patches {
         }
       }
     }
-    let types = staticTypes(g)
+    let types = inferredTypes(g)
     // Python asks the shape inferrer for an entry the file does not type;
     // Swift has none (see prescaleLayerNorm).
     if let untyped = entries.filter({ types[$0] == nil }).sorted(by: pyLess).first {
@@ -1499,6 +1622,63 @@ enum Patches {
     var types: [String: Int32] = [:]
     for vi in g.inputs + g.valueInfo + g.outputs where vi.elemType != 0 {
       types[vi.key] = vi.elemType
+    }
+    return types
+  }
+
+  /// Ops whose outputs take the type of their first typed data input, as
+  /// onnx's type inference gives them.
+  static let typeFollowsInput: Set<String> = [
+    "Add", "Sub", "Mul", "Div", "Pow", "Max", "Min", "Neg", "Abs", "Sqrt", "Exp", "Log", "Reciprocal", "Erf",
+    "Relu", "Gelu", "Sigmoid", "Tanh", "Softmax", "LayerNormalization", "MatMul", "Gemm", "Conv", "ConvTranspose",
+    "ReduceMean", "ReduceMax", "ReduceMin", "ReduceSum", "Clip", "Transpose", "Reshape", "Squeeze", "Unsqueeze",
+    "Flatten", "Expand", "Tile", "Identity", "Concat", "Split", "Slice", "Gather", "GatherND", "Pad", "Resize",
+    "AveragePool", "MaxPool", "GlobalAveragePool", "BatchNormalization", "InstanceNormalization", "Dropout",
+  ]
+  /// Ops whose outputs are bool, and the int64 ones.
+  static let boolOutputs: Set<String> = ["Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual", "Not", "And", "Or", "Xor", "IsNaN", "IsInf"]
+  static let int64Outputs: Set<String> = ["Shape", "Size", "NonZero", "ArgMax", "ArgMin"]
+
+  /// `staticTypes`, and for a node output the file does not type, the type
+  /// onnx's inference would give it from the node's inputs (Cast its `to`,
+  /// Where its values', a Constant its tensor's, most ops their first typed
+  /// data input's), in graph order. Python's preparation asks onnx's shape
+  /// inferrer for these; LS2 Nav (carrot.62) merged N16's map and navigation
+  /// encoders in without their 177 tensors' types, and its policy norms could
+  /// not be prescaled ("the export records no type for nav/permute_83"). A
+  /// recorded type always stands.
+  static func inferredTypes(_ g: Graph) -> [String: Int32] {
+    var types = staticTypes(g)
+    for t in g.initializers where t.elementType != 0 && types[t.key] == nil {
+      types[t.key] = t.elementType
+    }
+    for node in g.nodes {
+      let missing = node.outputs.filter { !$0.isEmpty && types[$0] == nil }
+      guard !missing.isEmpty else { continue }
+      var type: Int32?
+      switch node.op {
+      case "Cast":
+        type = node.attribute("to").map { Int32(truncatingIfNeeded: $0.i) }
+      case "Where":
+        type = node.inputs.dropFirst().lazy.compactMap { types[$0] }.first
+      case "Constant":
+        type = node.attribute("value")?.t?.elementType
+      case _ where boolOutputs.contains(node.op):
+        type = DataType.bool
+      case _ where int64Outputs.contains(node.op):
+        type = DataType.int64
+      case _ where typeFollowsInput.contains(node.op):
+        type = node.inputs.lazy.filter { !$0.isEmpty }.compactMap { types[$0] }.first
+      default:
+        type = nil
+      }
+      guard let type, type != 0 else { continue }
+      // LayerNormalization's and Dropout's other outputs (mean, mask) are not
+      // what is read here; only the first is typed for them.
+      let typedOutputs = ["LayerNormalization", "Dropout", "BatchNormalization"].contains(node.op) ? [node.outputs[0]] : node.outputs
+      for name in typedOutputs where !name.isEmpty && types[name] == nil {
+        types[name] = type
+      }
     }
     return types
   }

@@ -69,12 +69,31 @@ public struct ONNXPreparer: ModelPreparer {
   public func prepare(model: URL, into directory: URL, layout: CoreMLPreparation.Layout, cacheKey: @escaping (String) -> String) throws
     -> PreparedModel
   {
-    let report = try CoreMLPreparation.prepare(source: model, into: directory, layout: layout, cacheKey: cacheKey, experiments: experiments)
+    let report = try CoreMLPreparation.prepare(
+      source: model, into: directory, layout: layout, cacheKey: cacheKey, experiments: experiments,
+      chunkFrom: CoreMLPreparation.deviceChunkFrom)
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"
     if layout == .aneWhole || layout == .hexagonWhole {
       summary += "; for the whole Neural Engine: \(report.norms) policy LayerNormalization(s) prescaled, \(report.visionNorms) vision LayerNormalization(s) prescaled with their epsilon, \(report.stateIO) state queue(s) fp16 at the edge, \(report.int8Weights) weight(s) int8, \(report.guardedNorms) policy norm(s) row-guarded, \(report.safeNorms) norm(s) in fp16-safe form, \(report.heads) vision head node(s) in fp32, \(report.biasMasks) constant Softmax mask(s) as an fp16 bias, \(report.masks) Softmax mask fill(s) made finite"
+    }
+    if report.flatGelus > 0 {
+      summary += "; \(report.flatGelus) Gelu(s) between two Gemms without their reshapes"
+    }
+    if report.layerScales > 0 {
+      summary += "; \(report.layerScales) layer scale(s) taken into fc2"
+    }
+    if report.parts.count > 1, report.parts.allSatisfy({ CoreMLPreparation.isChunk($0.name) }) {
+      summary += "; in \(report.parts.count) chunks of "
+        + report.parts.map { String(format: "%.0f MB", Double($0.weightBytes) / 1e6) }.joined(separator: ", ")
+        + ", their weights beside each"
+    } else {
+      for part in report.parts {
+        if let data = part.dataURL {
+          summary += "; \(part.name)'s weights in \(data.lastPathComponent) for onnxruntime to map"
+        }
+      }
     }
     return PreparedModel(
       parts: report.parts.map { PreparedModel.Part(name: $0.name, file: $0.url.lastPathComponent, weightBytes: $0.weightBytes) },

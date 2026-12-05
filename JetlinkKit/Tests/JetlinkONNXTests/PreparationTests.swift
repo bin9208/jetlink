@@ -73,18 +73,10 @@ import Testing
       #expect(try FileManager.default.contentsOfDirectory(atPath: out.url.path).isEmpty)
       return
     }
-    if fixture == "notype" || fixture == "noentry", layout == .aneWhole {
-      // Python asks onnx's shape inferrer for the type of a policy norm's
-      // input (notype) or a head's entry (noentry) and carries on; Swift
-      // refuses rather than prepare something else.
-      #expect(expected.norms == 3 && expected.heads == 6)
-      let tensor = fixture == "notype" ? "p" : "vm"
-      #expect(throws: OnnxError("the export records no type for \(tensor); this model cannot be prepared on iPhone or iPad")) {
-        try prepare()
-      }
-      #expect(try FileManager.default.contentsOfDirectory(atPath: out.url.path).isEmpty)
-      return
-    }
+    // notype and noentry (ane-whole): Python asks onnx's shape inferrer for
+    // the type of a policy norm's input or a head's entry and carries on;
+    // Swift's inferredTypes now gives the same type (carrot.63: LS2 Nav), so
+    // they are held to Python's counts and bytes like the rest.
     if let message = expected.error {
       #expect(throws: OnnxError(message)) { try prepare() }
       #expect(try FileManager.default.contentsOfDirectory(atPath: out.url.path).isEmpty)
@@ -224,10 +216,226 @@ import Testing
       (ProcessInfo.processInfo.environment["JETLINK_PREPARE_EXPERIMENTS"] ?? "").split(separator: ",").compactMap {
         CoreMLPreparation.Experiment(rawValue: String($0))
       })
+    // JETLINK_PREPARE_EXTERNAL_FROM=0 moves any model's weights out; a huge
+    // value keeps a large one's inside, as before carrot.57
+    let externalFrom = ProcessInfo.processInfo.environment["JETLINK_PREPARE_EXTERNAL_FROM"].flatMap { Int64($0) }
+      ?? CoreMLPreparation.externalWeightsFrom
+    // JETLINK_PREPARE_CHUNK_FROM: a huge value keeps a large model in one piece
+    let chunkFrom = ProcessInfo.processInfo.environment["JETLINK_PREPARE_CHUNK_FROM"].flatMap { Int64($0) }
+      ?? CoreMLPreparation.chunkFrom
     let start = Date()
     let report = try CoreMLPreparation.prepare(
       source: URL(fileURLWithPath: spec[1]), into: URL(fileURLWithPath: spec[2]), layout: layout, cacheKey: { "jetlink\($0)" },
-      experiments: experiments)
+      experiments: experiments, externalWeightsFrom: externalFrom, chunkFrom: chunkFrom)
     print("prepared in \(Date().timeIntervalSince(start)) s: \(report)")
+  }
+
+  /// 8 GB devices (about 7.3 GB reported) take ~800 MB models in chunks;
+  /// 12 GB ones, and an unknown device, keep the 1 GiB threshold.
+  @Test func lowMemoryDevicesChunkTheEightHundredMegabyteModels() throws {
+    let gib: Int64 = 1 << 30
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: 7_838_000_000) == CoreMLPreparation.lowMemoryChunkFrom)
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: 11 * gib) == CoreMLPreparation.chunkFrom)
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: nil) == CoreMLPreparation.chunkFrom)
+    #expect(CoreMLPreparation.chunkFrom(deviceMemory: 0) == CoreMLPreparation.chunkFrom)
+    // N16 (814 MB of weights): two chunks on an 8 GB device
+    let n16: Int64 = 814_000_000
+    #expect(n16 >= CoreMLPreparation.lowMemoryChunkFrom && n16 < CoreMLPreparation.chunkFrom)
+    #expect((n16 + CoreMLPreparation.chunkWeights - 1) / CoreMLPreparation.chunkWeights == 2)
+    // and its weights beside it on every device
+    #expect(n16 >= CoreMLPreparation.externalWeightsFrom)
+    let dir = try TemporaryDirectory()
+    let meminfo = dir.url.appendingPathComponent("meminfo")
+    try "MemTotal:        7654321 kB\nMemFree:          123456 kB\n".write(to: meminfo, atomically: true, encoding: .utf8)
+    let total = try #require(CoreMLPreparation.deviceMemoryTotal(meminfo.path))
+    #expect(total == Int64(7_654_321) * 1024)
+    #expect(CoreMLPreparation.deviceMemoryTotal(dir.url.appendingPathComponent("none").path) == nil)
+  }
+
+  /// The Hexagon NPU's layout with the weights in a file of their own: the
+  /// same model with each initializer of 1 KB or more moved to
+  /// model.onnx.data at an aligned offset, byte for byte. Below the
+  /// threshold, and in any other layout, one file as before.
+  @Test func largeWeightsGoBesideTheModel() throws {
+    let inline = try TemporaryDirectory()
+    let external = try TemporaryDirectory()
+    let source = Fixtures.url("stateful.onnx")
+    let kept = try CoreMLPreparation.prepare(
+      source: source, into: inline.url, layout: .hexagonWhole, cacheKey: { $0 })
+    let moved = try CoreMLPreparation.prepare(
+      source: source, into: external.url, layout: .hexagonWhole, cacheKey: { $0 }, externalWeightsFrom: 0)
+    #expect(kept.parts[0].dataURL == nil)
+    #expect(!FileManager.default.fileExists(atPath: inline.url.appending(path: "model.onnx.data").path))
+    let dataURL = try #require(moved.parts[0].dataURL)
+    #expect(dataURL.lastPathComponent == "model.onnx.data")
+    #expect(moved.parts[0].weightBytes == kept.parts[0].weightBytes)
+
+    // Every tensor the inline model holds 1 KB or more of is in the data file
+    // where the moved model's external_data says, and nothing else changed.
+    let inlineModel = try Data(contentsOf: kept.parts[0].url)
+    let movedModel = try Data(contentsOf: moved.parts[0].url)
+    let data = try Data(contentsOf: dataURL)
+    let inlineTensors = try Self.initializers(inlineModel)
+    let movedTensors = try Self.initializers(movedModel)
+    #expect(inlineTensors.map(\.name) == movedTensors.map(\.name))
+    var movedCount = 0
+    for (a, b) in zip(inlineTensors, movedTensors) {
+      if let entries = b.external {
+        movedCount += 1
+        #expect(b.raw == nil)
+        #expect(entries["location"] == "model.onnx.data")
+        let offset = try #require(entries["offset"].flatMap { Int($0) })
+        let length = try #require(entries["length"].flatMap { Int($0) })
+        #expect(offset % CoreMLPreparation.externalAlignment == 0)
+        #expect(length == a.raw?.count)
+        #expect(data[offset..<(offset + length)] == a.raw)
+        #expect(b.dataLocation == 1)
+      } else {
+        #expect(b.raw == a.raw)
+        #expect((a.raw?.count ?? 0) < CoreMLPreparation.externalTensorFrom)
+      }
+      #expect(a.header == b.header)
+    }
+    #expect(movedCount > 0)
+    #expect(movedModel.count < inlineModel.count)
+
+    // Other layouts never move them.
+    let whole = try TemporaryDirectory()
+    let wholeReport = try CoreMLPreparation.prepare(
+      source: source, into: whole.url, layout: .aneWhole, cacheKey: { $0 }, externalWeightsFrom: 0)
+    #expect(wholeReport.parts[0].dataURL == nil)
+  }
+
+  /// A model in chunks: the same nodes in the same order, each chunk reading
+  /// the one tensor the chunk before gives, the graph's inputs where its
+  /// nodes read them, and the graph's outputs from the last; every weight in
+  /// the chunk that reads it.
+  @Test func chunksCutTheTrunkWhereOneTensorCrosses() throws {
+    let bytes = try Data(contentsOf: Fixtures.url("stateful.onnx"))
+    try bytes.withUnsafeBytes { buf in
+      let src = Source(bytes: buf)
+      let (model, g) = try Decode.preparable(src)
+      let chunks = try Split.chunks(model, count: 2)
+      try #require(chunks.count == 2)
+      let graphs = chunks.map { $0.graph! }
+      #expect(graphs.flatMap(\.nodes).map(\.outputs) == g.nodes.map(\.outputs))
+      // a small constant both read (an axes tensor) goes with each
+      #expect(Set(graphs.flatMap(\.initializers).map(\.key)) == Set(g.initializers.map(\.key).filter { name in
+        g.nodes.contains { $0.inputs.contains(name) }
+      }))
+      for (chunk, graph) in graphs.enumerated() {
+        let reads = Set(graph.nodes.flatMap(\.inputs))
+        #expect(graph.initializers.allSatisfy { reads.contains($0.key) }, "chunk \(chunk + 1) holds a weight it never reads")
+      }
+      // the first chunk's first output is the cut; a graph output it makes
+      // (the image queue's next state) it gives out itself
+      let cut = try #require(graphs[0].outputs.first?.key)
+      #expect(graphs[1].inputs.map(\.key).first == cut)
+      #expect(!g.outputs.map(\.key).contains(cut))
+      let given = graphs.flatMap { $0.outputs.map(\.key) }.filter { $0 != cut }
+      #expect(given.sorted() == g.outputs.map(\.key).sorted())
+      #expect(Set(given).count == given.count, "a graph output given out twice")
+      let images = Set(Patches.imageInputs)
+      #expect(graphs[0].inputs.map(\.key).allSatisfy(images.contains))
+      // the rest are graph inputs (this fixture's trunk reads its image queue
+      // past the cut too), and every one the graph has is read somewhere
+      let graphInputs = Set(g.inputs.map(\.key))
+      #expect(Set(graphs[1].inputs.map(\.key).dropFirst()).isSubset(of: graphInputs))
+      #expect(Set(graphs.flatMap { $0.inputs.map(\.key) }).isSuperset(of: graphInputs))
+      // one chunk asked for, or none possible: the model as it was
+      #expect(try Split.chunks(model, count: 1).count == 1)
+    }
+  }
+
+  /// A source tensor that writes data_location DEFAULT out (BMRLNAP v3's do)
+  /// is still EXTERNAL once moved: its own field goes, it does not follow and win.
+  @Test func movedTensorDropsItsOwnDataLocation() throws {
+    // data_location (14) = DEFAULT, as the exporter wrote it
+    let sourceBytes: [UInt8] = [0x70, 0x00]
+    try sourceBytes.withUnsafeBytes { buf in
+      let src = Source(bytes: buf)
+      var t = Tensor(name: "w", dims: [4], dataType: 1, raw: .owned([UInt8](repeating: 7, count: 16)))
+      t.extras = [RawField(number: 14, range: 0..<2)]
+      let kept = try Self.fields(Data(flatten(Encode.tensor(t, src), src)))
+      #expect(kept.filter { $0.0 == 14 }.map { [UInt8]($0.1) } == [[0]])
+
+      t.raw = nil
+      t.movedTo = Tensor.ExternalData(location: "model.onnx.data", offset: 16384, length: 16)
+      let moved = try Self.fields(Data(flatten(Encode.tensor(t, src), src)))
+      #expect(moved.filter { $0.0 == 14 }.map { [UInt8]($0.1) } == [[1]])
+      #expect(moved.filter { $0.0 == 13 }.count == 3)
+      #expect(!moved.contains { $0.0 == 9 })
+    }
+  }
+
+  struct TensorFields {
+    var name = ""
+    var raw: Data?
+    var external: [String: String]?
+    var dataLocation: UInt64?
+    /// dims and data type, as written
+    var header = Data()
+  }
+
+  /// A prepared model's initializers, read field by field.
+  static func initializers(_ model: Data) throws -> [TensorFields] {
+    var out: [TensorFields] = []
+    for (number, payload) in try fields(model) where number == 7 {
+      for (gn, tensor) in try fields(payload) where gn == 5 {
+        var t = TensorFields()
+        for (tn, value) in try fields(tensor) {
+          switch tn {
+          case 1, 2: t.header.append(value)
+          case 8: t.name = String(decoding: value, as: UTF8.self)
+          case 9: t.raw = value
+          case 13:
+            let kv = Dictionary(uniqueKeysWithValues: try fields(value).map { ($0.0, String(decoding: $0.1, as: UTF8.self)) })
+            t.external = (t.external ?? [:]).merging([kv[1] ?? "": kv[2] ?? ""]) { $1 }
+          case 14: t.dataLocation = value.first.map { UInt64($0) }
+          default: break
+          }
+        }
+        out.append(t)
+      }
+    }
+    return out
+  }
+
+  /// A message's fields: (number, payload) for length-delimited ones, (number,
+  /// the varint's bytes) for varints.
+  static func fields(_ d: Data) throws -> [(Int, Data)] {
+    let b = [UInt8](d)
+    var i = 0
+    var out: [(Int, Data)] = []
+    func varint() throws -> UInt64 {
+      var v: UInt64 = 0
+      var shift: UInt64 = 0
+      while true {
+        guard i < b.count else { throw OnnxError("truncated varint") }
+        let c = b[i]
+        i += 1
+        v |= UInt64(c & 0x7f) << shift
+        if c < 0x80 { return v }
+        shift += 7
+      }
+    }
+    while i < b.count {
+      let key = try varint()
+      let number = Int(key >> 3)
+      switch key & 7 {
+      case 0:
+        let start = i
+        _ = try varint()
+        out.append((number, Data(b[start..<i])))
+      case 2:
+        let n = Int(try varint())
+        out.append((number, Data(b[i..<(i + n)])))
+        i += n
+      case 1: i += 8
+      case 5: i += 4
+      default: throw OnnxError("wire type \(key & 7)")
+      }
+    }
+    return out
   }
 }
