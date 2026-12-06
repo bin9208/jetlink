@@ -628,7 +628,24 @@ public enum KnownModels {
     Known(
       sha256: "01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a", bytes: 814_591_107,
       name: "N16 Nav (carrot)", shortName: "N16",
-      url: "https://upload.shind0.synology.me/models/comma4-big-nav-n16-96244b1f/big_driving_supercombo.onnx")
+      url: "https://upload.shind0.synology.me/models/comma4-big-nav-n16-96244b1f/big_driving_supercombo.onnx"),
+    // v5: retrained for comma's redrawn map (md MapCarHeading 2 +
+    // NavModelCommand 0 required, else the map input does not match). Kept as
+    // the baseline to compare v8 against.
+    Known(
+      sha256: "479ab23e959685058272f45bc2b87ff3b2314f92f712ef87a5a8fae2782456c5", bytes: 814_591_107,
+      name: "N16 KR v5 (carrot)", shortName: "N16-KR5",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=ec8b9abb6b5d427b9989c723c326d71e&fid=ec8b9abb6b5d427b9989c723c326d71e&open=normal&ep="),
+    // v8: v5 retrained so the wheel twitches less. The lane-centre targets
+    // aimed 1.5 s ahead but no further than 30 m, about 1 s at highway speed,
+    // which taught hard corrections; they now aim 1.75 s ahead up to 60 m, plus
+    // closed-loop (DAgger) states from a video sim. Sim vs v5: wheel sway
+    // -23 % highway, -15 % 35-60 km/h; lane centring and curves unchanged.
+    // Same map settings as v5.
+    Known(
+      sha256: "82c9330e32bee3909aff9bd34461c51c2b2b4f5434ec06721b2b3b6332a4392e", bytes: 814_591_107,
+      name: "N16 KR v8 (carrot)", shortName: "N16-KR8",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=457bbc977e3342c3bb6688927c638312&fid=457bbc977e3342c3bb6688927c638312&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
