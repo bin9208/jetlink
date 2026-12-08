@@ -646,6 +646,17 @@ public enum KnownModels {
       sha256: "82c9330e32bee3909aff9bd34461c51c2b2b4f5434ec06721b2b3b6332a4392e", bytes: 814_591_107,
       name: "N16 KR v8 (carrot)", shortName: "N16-KR8",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=457bbc977e3342c3bb6688927c638312&fid=457bbc977e3342c3bb6688927c638312&open=normal&ep="),
+    // NOO1: T1a (v8 line, closed-loop lane-centre targets + human junction
+    // turns) with the NOO add-ons. NOO adapter: md NavModelCommand 2 feeds the
+    // 47-float NOO v0 vector (route shape, guidance, TMAP lanes, signal) into
+    // the navigation features; with NavModelCommand 0 the outputs are T1a's.
+    // NOO aux head: 17 values appended to the outputs (output_slices noo_aux:
+    // traffic light, stop line and crosswalk distance, line types) that md
+    // NooSignalStop uses to stop at red lights. Map settings as v5/v8.
+    Known(
+      sha256: "dd2c22d16046fd8bbb575c877b2eb8c4b3d3c57615f21aa451f63a07a21174dd", bytes: 817_529_850,
+      name: "N16 KR NOO1 (carrot)", shortName: "N16-NOO1",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=2db73a652f3c4379b24a2372ead627c0&fid=2db73a652f3c4379b24a2372ead627c0&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
