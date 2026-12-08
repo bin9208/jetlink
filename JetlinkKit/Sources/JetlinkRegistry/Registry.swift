@@ -657,6 +657,15 @@ public enum KnownModels {
       sha256: "dd2c22d16046fd8bbb575c877b2eb8c4b3d3c57615f21aa451f63a07a21174dd", bytes: 817_529_850,
       name: "N16 KR NOO1 (carrot)", shortName: "N16-NOO1",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=2db73a652f3c4379b24a2372ead627c0&fid=2db73a652f3c4379b24a2372ead627c0&open=normal&ep="),
+    // NOO2: T2be (T1 + low-speed turn targets fixed, EMA; best turns in the
+    // closed-loop bench) with only the NOO aux head, trained on the camera
+    // features alone (no NOO vector: red precision 53% -> 72%, 88% at md's
+    // 0.9). No NOO adapter, the navigation input is unused: NavModelCommand 0.
+    // md NooSignalStop reads noo_aux. Map settings as v5/v8.
+    Known(
+      sha256: "c6e29b3e1a30d9781c0e3ba88fb05e89c6d1376d61bc83fd0f6a9f991f6ab975", bytes: 817_151_022,
+      name: "N16 KR NOO2 (carrot)", shortName: "N16-NOO2",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=151cbdeb094b40b2b1931b92042cb6a9&fid=151cbdeb094b40b2b1931b92042cb6a9&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
