@@ -63,6 +63,9 @@ public enum Wire {
     /// The client stops using the link and says why, with what it measured;
     /// no reply. The connection may stay for a later hello.
     case leave = 19
+    /// Carrot's cluster HUD: one display snapshot (JSON), no reply. Only a
+    /// comma whose hello reply says `carrot_hud_v1` sends it (`HudInbox`).
+    case hudSnapshot = 0x4000
     // Carrot's auxiliary vision (`AuxHub`): the comma's small camera models
     // (lane type, visual blind spot) run here beside the driving model. Only
     // a comma whose hello reply says `carrot_aux_v1` sends these; every

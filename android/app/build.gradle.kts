@@ -23,7 +23,7 @@ val jetlinkVersionCode: Int =
         .let { (it.getOrElse(0) { 0 } * 10000) + (it.getOrElse(1) { 0 } * 100) + it.getOrElse(2) { 0 } }
 
 /** Jetlink Carrot's build of this upstream version (bin9208/jetlink releases). */
-val carrotBuild = 71
+val carrotBuild = 75
 
 android {
     namespace = "io.zoompilot.jetlink"
@@ -106,6 +106,14 @@ android {
             useLegacyPackaging = true
             // onnxruntime's Java binding; the server calls the C API.
             excludes += "**/libonnxruntime4j_jni.so"
+        }
+    }
+
+    sourceSets {
+        // Carrot's cluster renderer for the TURZX panel (vendor/carrot-hud/README.md).
+        getByName("main") {
+            jniLibs.srcDir(rootDir.resolve("vendor/carrot-hud/jniLibs"))
+            assets.srcDir(rootDir.resolve("vendor/carrot-hud/assets"))
         }
     }
 

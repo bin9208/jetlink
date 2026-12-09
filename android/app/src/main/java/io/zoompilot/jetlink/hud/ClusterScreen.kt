@@ -1,0 +1,134 @@
+package io.zoompilot.jetlink.hud
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
+import io.zoompilot.jetlink.BuildConfig
+import io.zoompilot.jetlink.server.Native
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.TimeZone
+
+/**
+ * The comma's driving screen on the TURZX panel: the display snapshots the
+ * comma sends over the link (HUD_SNAPSHOT), drawn by its own cluster
+ * renderer ([ClusterNative]) into a landscape [Bitmap].
+ *
+ * Lives on the HUD's thread. The renderer starts with the first snapshot, so
+ * a phone that never sees a comma with HUD support never loads it; if it
+ * cannot start, [poll] stays false and the panel keeps the status screen.
+ */
+class ClusterScreen(private val context: Context, private val size: TurzxPacket.Size) : AutoCloseable {
+    private var handle = 0L
+    private var failed: String? = null
+    private var version = 0L
+    private var fedAt = Long.MIN_VALUE / 2
+    private var errorLoggedAt = Long.MIN_VALUE / 2
+    private val frame = ByteBuffer.allocateDirect(size.width * size.height * 4).order(ByteOrder.nativeOrder())
+
+    /** Why the driving screen is not available, if it is not. */
+    val unavailable: String? get() = failed
+
+    /** Takes the newest snapshot, if one came; true while they keep coming. */
+    fun poll(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val bytes = Native.hudSnapshot(version, 0)
+        if (bytes != null && bytes.size > VERSION_BYTES) {
+            version = ByteBuffer.wrap(bytes, 0, VERSION_BYTES).order(ByteOrder.LITTLE_ENDIAN).long
+            if (open()) {
+                val json = bytes.copyOfRange(VERSION_BYTES, bytes.size)
+                if (ClusterNative.nativeFeed(handle, json, json.size)) {
+                    fedAt = now
+                } else {
+                    logError("HUD snapshot rejected: ${ClusterNative.nativeError()}")
+                }
+            }
+        }
+        return handle != 0L && now - fedAt < FRESH_MS
+    }
+
+    /** Draws the latest state into [target] (landscape, [size]). */
+    fun render(target: Bitmap): Boolean {
+        val offset = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+        frame.clear()
+        if (!ClusterNative.nativeRender(handle, offset, frame)) {
+            logError("HUD cluster frame failed: ${ClusterNative.nativeError()}")
+            return false
+        }
+        frame.rewind()
+        target.copyPixelsFromBuffer(frame)
+        return true
+    }
+
+    override fun close() {
+        if (handle != 0L) ClusterNative.nativeDestroy(handle)
+        handle = 0L
+    }
+
+    /** Starts the renderer once; false if it could not, with the reason logged once. */
+    private fun open(): Boolean {
+        if (handle != 0L) return true
+        if (failed != null) return false
+        val reason = ClusterNative.loadError?.let { "libraries: $it" } ?: try {
+            val root = assets()
+            val params = File(context.filesDir, "carrot-hud/params")
+            val started = SystemClock.elapsedRealtime()
+            handle = ClusterNative.nativeCreate(root.path, params.path, size.width, size.height)
+            if (handle != 0L) {
+                Log.i(TAG, "HUD cluster renderer started ${size.width}x${size.height} in ${SystemClock.elapsedRealtime() - started} ms")
+                null
+            } else {
+                ClusterNative.nativeError()
+            }
+        } catch (error: IOException) {
+            "assets: ${error.message}"
+        }
+        if (reason != null) {
+            failed = reason
+            Log.w(TAG, "HUD cluster renderer unavailable, keeping the status screen: $reason")
+        }
+        return handle != 0L
+    }
+
+    /** The renderer's asset tree, copied out of the APK once per app version. */
+    private fun assets(): File {
+        val root = File(context.filesDir, "carrot-hud/root")
+        val stamp = File(root, ".version")
+        val want = BuildConfig.VERSION_CODE.toString()
+        if (stamp.isFile && stamp.readText() == want) return root
+        root.deleteRecursively()
+        copy("cluster", root)
+        stamp.writeText(want)
+        return root
+    }
+
+    private fun copy(path: String, into: File) {
+        val children = context.assets.list(path).orEmpty()
+        if (children.isEmpty()) {
+            into.parentFile?.mkdirs()
+            context.assets.open(path).use { input -> into.outputStream().use { input.copyTo(it) } }
+            return
+        }
+        into.mkdirs()
+        for (child in children) copy("$path/$child", File(into, child))
+    }
+
+    private fun logError(message: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - errorLoggedAt >= ERROR_LOG_MS) {
+            Log.w(TAG, message)
+            errorLoggedAt = now
+        }
+    }
+
+    companion object {
+        private const val TAG = "jetlink"
+        private const val VERSION_BYTES = 8
+        /** The comma sends one each inference window (20 Hz); this long without one, the status screen. */
+        private const val FRESH_MS = 1500L
+        private const val ERROR_LOG_MS = 10_000L
+    }
+}
