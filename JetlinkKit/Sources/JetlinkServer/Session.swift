@@ -203,6 +203,12 @@ final class Session: @unchecked Sendable {
     case .shutdownReq: try onShutdown(message)
     case .leave: onLeave(message)
     case .auxLoad, .auxChunk, .auxReq: try onAux(type, message)
+    case .hudSnapshot:
+      guard let hud = host.hooks.hud else {
+        try error(message.seq, "unknown_message", "type \(message.msgType): no HUD panel here")
+        return
+      }
+      hud.offer(message.payload)
     default: try error(message.seq, "unknown_message", "type \(message.msgType)")
     }
   }
@@ -351,6 +357,10 @@ final class Session: @unchecked Sendable {
       // outputs go as float16 when asked (`"outputs_dtype": "f16"`), and a
       // reply never lands ahead of a driving one (AuxOutbox).
       response["carrot_aux_v2"] = true
+    }
+    // Carrot's cluster HUD: the comma sends display snapshots only when this says so.
+    if host.hooks.hud != nil {
+      response["carrot_hud_v1"] = true
     }
     // Over a phone's cable, frames may come as datagrams: a new token each
     // hello, so pieces of the last session's frames count for nothing

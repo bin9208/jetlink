@@ -42,6 +42,9 @@ public struct ServerHooks: Sendable {
   /// kept from drives for that comparison. Off in the main Android app: it
   /// benchmarks the plain run only and keeps no frames.
   public var benchmarkChecks: Bool
+  /// Carrot's cluster HUD snapshots for a host with its own panel; nil, the
+  /// hello does not offer `carrot_hud_v1`.
+  public var hud: HudInbox?
 
   public init(
     telemetry: @escaping @Sendable () -> [String: Any] = { [:] },
@@ -51,7 +54,8 @@ public struct ServerHooks: Sendable {
     shutdown: (@Sendable (_ reason: String) -> (@Sendable () -> Void)?)? = nil,
     fatal: (@Sendable (any Error) -> Void)? = nil,
     auxBenchmark: [AuxBenchmarkModel] = [],
-    benchmarkChecks: Bool = true
+    benchmarkChecks: Bool = true,
+    hud: HudInbox? = nil
   ) {
     self.telemetry = telemetry
     self.thermal = thermal
@@ -61,5 +65,6 @@ public struct ServerHooks: Sendable {
     self.fatal = fatal
     self.auxBenchmark = auxBenchmark
     self.benchmarkChecks = benchmarkChecks
+    self.hud = hud
   }
 }

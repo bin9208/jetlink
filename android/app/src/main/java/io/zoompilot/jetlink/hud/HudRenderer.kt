@@ -41,7 +41,12 @@ class HudRenderer(private val size: TurzxPacket.Size) {
     /** The frame for [snapshot] at [now], as JPEG bytes in the panel's orientation. */
     fun render(snapshot: Snapshot, now: LocalDateTime, mirror: Boolean, quality: Int = JPEG_QUALITY): ByteArray {
         draw(snapshot, now)
-        landscape.getPixels(landscapePixels, 0, size.width, 0, 0, size.width, size.height)
+        return encode(landscape, mirror, quality)
+    }
+
+    /** [frame], a landscape picture of [size] (the comma's driving screen), as the panel takes it. */
+    fun encode(frame: Bitmap, mirror: Boolean, quality: Int = JPEG_QUALITY): ByteArray {
+        frame.getPixels(landscapePixels, 0, size.width, 0, 0, size.width, size.height)
         Portrait.rotate(landscapePixels, size.width, size.height, mirror, portraitPixels)
         portrait.setPixels(portraitPixels, 0, size.height, 0, 0, size.height, size.width)
         jpeg.reset()
@@ -98,7 +103,7 @@ class HudRenderer(private val size: TurzxPacket.Size) {
         // what this screen is, bottom
         small.textAlign = Paint.Align.CENTER
         small.color = DIM
-        canvas.drawText("Jetlink HUD · 주행 화면은 코마 쪽 지원 후 표시됩니다", w / 2f, h - margin * 0.45f, small)
+        canvas.drawText("Jetlink HUD · 코마 주행 데이터를 기다리는 중", w / 2f, h - margin * 0.45f, small)
         small.color = GREY
     }
 

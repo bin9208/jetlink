@@ -3,6 +3,7 @@ package io.zoompilot.jetlink.hud
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Process
@@ -149,54 +150,88 @@ class TurzxHud(
         /** One session with the panel; returns when stopped, throws when the panel fails. */
         private fun serve() {
             TurzxDisplay.open(manager, device).use { display ->
-                var applied = settings()
+                val applied = settings()
                 display.initialize(applied.brightness, applied.rotate180)
                 val renderer = HudRenderer(display.size)
-                val name = TurzxPacket.name(display.product)
-                Log.i(TAG, "HUD on $name ${display.size.width}x${display.size.height} (${device.deviceName}), initialized")
-                hudState.value = HudState.Running(name, 0.0)
-                var frames = 0
-                var renderNs = 0L
-                var sendNs = 0L
-                var bytes = 0L
-                var since = SystemClock.elapsedRealtime()
-                while (running) {
-                    val started = SystemClock.elapsedRealtime()
-                    val wanted = settings()
-                    if (wanted.brightness != applied.brightness) display.setBrightness(wanted.brightness)
-                    if (wanted.rotate180 != applied.rotate180) display.setOrientation(wanted.rotate180)
-                    applied = wanted
-                    val t0 = System.nanoTime()
-                    val jpeg = renderer.render(snapshot.value, LocalDateTime.now(), wanted.mirror)
-                    val t1 = System.nanoTime()
-                    display.sendJpeg(jpeg)
-                    val t2 = System.nanoTime()
-                    if (!delivered) Log.i(TAG, "HUD first frame sent: ${jpeg.size} bytes in ${(t2 - t1) / 1_000_000} ms")
-                    frames += 1
-                    renderNs += t1 - t0
-                    sendNs += t2 - t1
-                    bytes += jpeg.size
-                    delivered = true
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - since >= 5000) {
-                        val fps = frames * 1000.0 / (now - since)
-                        val send = sendNs / 1e6 / frames
-                        hudState.value = HudState.Running(name, fps, send)
-                        Log.i(
-                            TAG,
-                            "HUD %.1f fps, render %.1f ms, send %.1f ms, %d KB a frame".format(
-                                fps, renderNs / 1e6 / frames, send, bytes / frames / 1024,
-                            ),
-                        )
-                        frames = 0
-                        renderNs = 0
-                        sendNs = 0
-                        bytes = 0
-                        since = now
-                    }
-                    val rest = FRAME_MS - (SystemClock.elapsedRealtime() - started)
-                    if (rest > 0) sleep(rest)
+                val cluster = ClusterScreen(context, display.size)
+                val clusterFrame = Bitmap.createBitmap(display.size.width, display.size.height, Bitmap.Config.ARGB_8888)
+                try {
+                    serveFrames(display, renderer, cluster, clusterFrame, applied)
+                } finally {
+                    cluster.close()
                 }
+            }
+        }
+
+        /**
+         * Frames until stopped: the comma's driving screen at [DRIVING_FRAME_MS]
+         * while its snapshots come ([ClusterScreen]), else Jetlink's status at [FRAME_MS].
+         */
+        private fun serveFrames(
+            display: TurzxDisplay,
+            renderer: HudRenderer,
+            cluster: ClusterScreen,
+            clusterFrame: Bitmap,
+            initial: HudSettings,
+        ) {
+            var applied = initial
+            var driving = false
+            val name = TurzxPacket.name(display.product)
+            Log.i(TAG, "HUD on $name ${display.size.width}x${display.size.height} (${device.deviceName}), initialized")
+            hudState.value = HudState.Running(name, 0.0)
+            var frames = 0
+            var renderNs = 0L
+            var sendNs = 0L
+            var bytes = 0L
+            var since = SystemClock.elapsedRealtime()
+            while (running) {
+                val started = SystemClock.elapsedRealtime()
+                val wanted = settings()
+                if (wanted.brightness != applied.brightness) display.setBrightness(wanted.brightness)
+                if (wanted.rotate180 != applied.rotate180) display.setOrientation(wanted.rotate180)
+                applied = wanted
+                val t0 = System.nanoTime()
+                val drawDriving = cluster.poll() && cluster.render(clusterFrame)
+                if (drawDriving != driving) {
+                    driving = drawDriving
+                    Log.i(TAG, if (driving) "HUD driving screen (comma snapshots)" else "HUD status screen")
+                }
+                // Not Native.hudPanel(true): that turns on the comma's camera
+                // previews (JPEG on the comma, up to 96 KB a snapshot), which
+                // this renderer does not draw yet.
+                val jpeg = if (driving) {
+                    renderer.encode(clusterFrame, wanted.mirror)
+                } else {
+                    renderer.render(snapshot.value, LocalDateTime.now(), wanted.mirror)
+                }
+                val t1 = System.nanoTime()
+                display.sendJpeg(jpeg)
+                val t2 = System.nanoTime()
+                if (!delivered) Log.i(TAG, "HUD first frame sent: ${jpeg.size} bytes in ${(t2 - t1) / 1_000_000} ms")
+                frames += 1
+                renderNs += t1 - t0
+                sendNs += t2 - t1
+                bytes += jpeg.size
+                delivered = true
+                val now = SystemClock.elapsedRealtime()
+                if (now - since >= 5000) {
+                    val fps = frames * 1000.0 / (now - since)
+                    val send = sendNs / 1e6 / frames
+                    hudState.value = HudState.Running(name, fps, send)
+                    Log.i(
+                        TAG,
+                        "HUD %.1f fps, render %.1f ms, send %.1f ms, %d KB a frame".format(
+                            fps, renderNs / 1e6 / frames, send, bytes / frames / 1024,
+                        ),
+                    )
+                    frames = 0
+                    renderNs = 0
+                    sendNs = 0
+                    bytes = 0
+                    since = now
+                }
+                val rest = (if (driving) DRIVING_FRAME_MS else FRAME_MS) - (SystemClock.elapsedRealtime() - started)
+                if (rest > 0) sleep(rest)
             }
         }
     }
@@ -207,6 +242,9 @@ class TurzxHud(
 
         /** Five frames a second: a status screen needs no more, and the comma's own HUD runs at ten. */
         private const val FRAME_MS = 200L
+
+        /** The comma's own HUD rate, for its driving screen. */
+        private const val DRIVING_FRAME_MS = 100L
         private const val RECONNECT_MS = 1500L
         private const val MAX_FAILURES = 3
     }

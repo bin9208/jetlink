@@ -39,6 +39,16 @@ object Native {
     /** "nominal", "fair", "serious" or "critical", for the benchmark's reports. */
     external fun reportThermal(label: String)
 
+    /**
+     * The newest cluster HUD snapshot past version [after], or null after
+     * [timeoutMs]: an 8-byte little-endian version, then the snapshot JSON.
+     * Blocks.
+     */
+    external fun hudSnapshot(after: Long, timeoutMs: Int): ByteArray?
+
+    /** The TURZX panel drew a driving frame (true) or stopped (false); the comma reads it as carrot_hud_connected. */
+    external fun hudPanel(drawing: Boolean)
+
     /** The onnxruntime version, for Settings before the server has said it. */
     external fun runtimeVersion(): String
 }

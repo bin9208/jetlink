@@ -137,6 +137,31 @@
     Host.shared.thermal = string(env, label)
   }
 
+  /// The newest cluster HUD snapshot once its version passes `after`, or null
+  /// after `timeoutMs`: an 8-byte little-endian version, then the snapshot
+  /// JSON (`HudInbox`). Blocks.
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_hudSnapshot")
+  public func nativeHudSnapshot(_ env: Env, _ cls: jclass?, _ after: jlong, _ timeoutMs: jint) -> jbyteArray? {
+    guard let (version, payload) = Host.shared.hud.take(after: Int(after), timeout: Double(timeoutMs) / 1000) else {
+      return nil
+    }
+    var bytes = withUnsafeBytes(of: Int64(version).littleEndian) { Data($0) }
+    bytes.append(payload)
+    guard let array = env.pointee!.pointee.NewByteArray(env, jsize(bytes.count)) else { return nil }
+    bytes.withUnsafeBytes { raw in
+      env.pointee!.pointee.SetByteArrayRegion(
+        env, array, 0, jsize(bytes.count), raw.baseAddress!.assumingMemoryBound(to: jbyte.self))
+    }
+    return array
+  }
+
+  /// The app's TURZX panel drew a driving frame (true) or stopped (false):
+  /// `carrot_hud_connected` in the telemetry the comma reads.
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_hudPanel")
+  public func nativeHudPanel(_ env: Env, _ cls: jclass?, _ drawing: jboolean) {
+    Host.shared.hud.panel(drawing != 0)
+  }
+
   /// The onnxruntime version, for Settings before the server has said it.
   @_cdecl("Java_io_zoompilot_jetlink_server_Native_runtimeVersion")
   public func nativeRuntimeVersion(_ env: Env, _ cls: jclass?) -> jstring? {
@@ -152,6 +177,9 @@
     let state = AppSnapshot()
     /// The comma's descriptor, from the app's USB permission flow.
     let gadget = UsbfsGadget()
+    /// Carrot's cluster HUD snapshots for the app's TURZX panel; outlives a
+    /// server restart so the app's reader never has to find a new one.
+    let hud = HudInbox()
     private let lock = NSLock()
     private var embedded: EmbeddedServer?
     private var thermalLabel = "unknown"
@@ -193,8 +221,10 @@
         server = try EmbeddedServer(
           configuration: configuration, backend: backend, gadget: gadget,
           hooks: ServerHooks(
+            telemetry: { [hud = self.hud] in hud.panelConnected ? ["carrot_hud_connected": true] : [:] },
             thermal: { Host.shared.thermal }, auxBenchmark: AuxBenchmarkModel.carrot,
-            benchmarkChecks: (config["benchmark_checks"] as? Bool) ?? true))
+            benchmarkChecks: (config["benchmark_checks"] as? Bool) ?? true,
+            hud: self.hud))
         state.reset()
         let events = server.events
         let state = self.state
