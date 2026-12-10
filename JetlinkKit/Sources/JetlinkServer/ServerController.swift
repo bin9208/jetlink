@@ -691,18 +691,21 @@ public final class ServerController: @unchecked Sendable {
   }
 
   private func forget(_ sha256: String, artifacts: Bool, model: Bool) throws {
-    guard CacheLayout.isSHA256(sha256) else { throw ControlError.refused("sha256 must be a lowercase SHA-256 digest") }
+    guard CacheLayout.isSHA256OrPrefix(sha256) else { throw ControlError.refused("sha256 must be a lowercase SHA-256 digest") }
+    let stem = String(sha256.prefix(16))
     let snapshot = server.host.snapshot()
-    if snapshot.sha256 == sha256 && (snapshot.state == .building || snapshot.state == .loading) {
+    if let cur = snapshot.sha256, (cur == sha256 || cur.hasPrefix(stem)) && (snapshot.state == .building || snapshot.state == .loading) {
       throw ControlError.refused("a build for this model is running")
     }
-    if server.host.loadedSHA() == sha256 {
+    if let loaded = server.host.loadedSHA(), loaded == sha256 || loaded.hasPrefix(stem) {
       server.host.unload()
     }
     try registry.remove(sha256: sha256, artifacts: artifacts, model: model)
-    if let remembered = server.cache.lastLoaded(), remembered.sha256 == sha256, try !server.cache.entry(sha256).exists {
-      // Preloading an engine that is no longer there costs a start-up failure.
-      server.cache.forgetLastLoaded()
+    if let remembered = server.cache.lastLoaded(), remembered.sha256 == sha256 || remembered.sha256.hasPrefix(stem) {
+      if try !CacheLayout.isSHA256(remembered.sha256) || !server.cache.entry(remembered.sha256).exists {
+        // Preloading an engine that is no longer there costs a start-up failure.
+        server.cache.forgetLastLoaded()
+      }
     }
     publishInventory()
   }

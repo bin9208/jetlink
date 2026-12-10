@@ -271,6 +271,9 @@ public final class Registry: Sendable {
   ) async throws(RegistryError) -> URL {
     let dest = try layout.modelPath(sha256: pointer.oid)
     if let status = Files.status(dest), status.isFile, status.size == pointer.size {
+      if let known = KnownModels.bySHA(pointer.oid) {
+        try? nameModel(sha256: known.sha256, name: known.name, bytes: known.bytes)
+      }
       return dest
     }
     if let known = KnownModels.bySHA(pointer.oid), known.bytes == pointer.size {
@@ -282,9 +285,11 @@ public final class Registry: Sendable {
         if shouldStop() { break }
         Registry.log.info("fetching \(known.name, privacy: .public) (\(pointer.size >> 20) MB) from carrot's model library, try \(attempt)")
         do {
-          return try await LFS.download(
+          let saved = try await LFS.download(
             href: known.url, pointer: pointer, dest: dest, session: session, progress: progress, shouldStop: shouldStop,
             timeout: KnownModels.timeout)
+          try? nameModel(sha256: known.sha256, name: known.name, bytes: known.bytes)
+          return saved
         } catch {
           last = error
           if case .verify = error.kind { throw error }
@@ -564,8 +569,9 @@ public final class Registry: Sendable {
   /// names this model, and removing the model drops its import record, which
   /// would otherwise name a file that is gone.
   public func remove(sha256: String, artifacts: Bool, model: Bool) throws(RegistryError) {
-    try CacheLayout.validate(sha256: sha256)
-    let prefix = "\(sha256.prefix(16))."
+    guard CacheLayout.isSHA256OrPrefix(sha256) else { throw .invalidIdentity }
+    let stem = String(sha256.prefix(16))
+    let prefix = "\(stem)."
     if artifacts {
       for fileName in Files.names(in: layout.engines) where fileName.hasPrefix(prefix) {
         let url = layout.engines.appending(path: fileName)
@@ -579,12 +585,12 @@ public final class Registry: Sendable {
           }
         }
       }
-      if layout.lastLoaded()?.sha256 == sha256 {
+      if let last = layout.lastLoaded()?.sha256, last == sha256 || last.hasPrefix(stem) {
         try? Files.removeFile(layout.lastLoadedURL)
       }
     }
     if model {
-      let path = try layout.modelPath(sha256: sha256)
+      let path = layout.models.appending(path: "\(stem).onnx")
       do {
         try Files.removeFile(path)
         try Files.removeFile(path.deletingLastPathComponent().appending(path: path.lastPathComponent + ".part"))
@@ -593,7 +599,10 @@ public final class Registry: Sendable {
       }
       try lock.withLock { _ throws(RegistryError) in
         let records = localRecords()
-        let kept = records.filter { $0["sha256"] != .string(sha256) }
+        let kept = records.filter {
+          guard let id = $0["sha256"]?.string else { return true }
+          return id != sha256 && !id.hasPrefix(stem)
+        }
         guard kept.count != records.count else { return }
         do {
           try Files.writeJSON(.array(kept.map(JSON.object)), to: layout.localModelsURL)
@@ -646,6 +655,24 @@ public enum KnownModels {
       sha256: "82c9330e32bee3909aff9bd34461c51c2b2b4f5434ec06721b2b3b6332a4392e", bytes: 814_591_107,
       name: "N16 KR v8 (carrot)", shortName: "N16-KR8",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=457bbc977e3342c3bb6688927c638312&fid=457bbc977e3342c3bb6688927c638312&open=normal&ep="),
+    // NOO1: T1a with the NOO adapter and aux head.
+    Known(
+      sha256: "dd2c22d16046fd8bbb575c877b2eb8c4b3d3c57615f21aa451f63a07a21174dd", bytes: 817_529_850,
+      name: "N16 KR NOO1 (carrot)", shortName: "N16-NOO1",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=2db73a652f3c4379b24a2372ead627c0&fid=2db73a652f3c4379b24a2372ead627c0&open=normal&ep="),
+    // NOO2: T2be with camera-only aux1_nonv head (NavModelCommand 0).
+    Known(
+      sha256: "c6e29b3e1a30d9781c0e3ba88fb05e89c6d1376d61bc83fd0f6a9f991f6ab975", bytes: 817_151_022,
+      name: "N16 KR NOO2 (carrot)", shortName: "N16-NOO2",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=151cbdeb094b40b2b1931b92042cb6a9&fid=151cbdeb094b40b2b1931b92042cb6a9&open=normal&ep="),
+    // AG1: 100% self_ch2 + lane3, plan 15-col consistency fix, corner-cutting
+    // N16 turn drop, balanced L/R & capped low-speed turns, joint NooAdapter
+    // (linear_98 wiring: NavModelCommand 0 = pure AG1be, 2 = B-plan NOO), and
+    // verified camera-only aux1_nonv signal head (88% red precision at 0.9).
+    Known(
+      sha256: "1028d9d35c306ddff50c0a4c66a08edb98acf446b7d483c2a0995fbac12a3a40", bytes: 817_530_208,
+      name: "N16 KR AG1 (carrot)", shortName: "N16-AG1",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=60beae6857754d2bb11cf945f479e248&fid=60beae6857754d2bb11cf945f479e248&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and

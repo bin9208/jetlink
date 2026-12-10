@@ -50,6 +50,16 @@ public struct CacheLayout: Sendable, Equatable {
     isLowercaseHex(value, count: 64)
   }
 
+  /// The 16 lowercase hex prefix an ONNX file on disk is named by (an orphan
+  /// whose full identity left the catalog before local-models.json recorded it).
+  public static func isSHA16(_ value: String) -> Bool {
+    isLowercaseHex(value, count: 16)
+  }
+
+  public static func isSHA256OrPrefix(_ value: String) -> Bool {
+    isSHA256(value) || isSHA16(value)
+  }
+
   /// A comma openpilot commit: 40 lowercase hex characters.
   public static func isRef(_ value: String) -> Bool {
     isLowercaseHex(value, count: 40)
