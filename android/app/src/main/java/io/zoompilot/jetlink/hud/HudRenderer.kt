@@ -39,8 +39,14 @@ class HudRenderer(private val size: TurzxPacket.Size) {
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
 
     /** The frame for [snapshot] at [now], as JPEG bytes in the panel's orientation. */
-    fun render(snapshot: Snapshot, now: LocalDateTime, mirror: Boolean, quality: Int = JPEG_QUALITY): ByteArray {
-        draw(snapshot, now)
+    fun render(
+        snapshot: Snapshot,
+        now: LocalDateTime,
+        mirror: Boolean,
+        footer: String = DEFAULT_FOOTER,
+        quality: Int = JPEG_QUALITY,
+    ): ByteArray {
+        draw(snapshot, now, footer)
         return encode(landscape, mirror, quality)
     }
 
@@ -54,7 +60,7 @@ class HudRenderer(private val size: TurzxPacket.Size) {
         return jpeg.toByteArray()
     }
 
-    private fun draw(snapshot: Snapshot, now: LocalDateTime) {
+    private fun draw(snapshot: Snapshot, now: LocalDateTime, footer: String) {
         canvas.drawColor(BACKGROUND)
         val margin = h * 0.12f
         val baseline = h * 0.56f
@@ -103,7 +109,7 @@ class HudRenderer(private val size: TurzxPacket.Size) {
         // what this screen is, bottom
         small.textAlign = Paint.Align.CENTER
         small.color = DIM
-        canvas.drawText("Jetlink HUD · 코마 주행 데이터를 기다리는 중", w / 2f, h - margin * 0.45f, small)
+        canvas.drawText(footer, w / 2f, h - margin * 0.45f, small)
         small.color = GREY
     }
 
@@ -131,6 +137,9 @@ class HudRenderer(private val size: TurzxPacket.Size) {
 
         /** The comma's --usb-jpeg-quality default. */
         const val JPEG_QUALITY = 68
+
+        /** The status screen's bottom line when nothing more specific is known. */
+        const val DEFAULT_FOOTER = "Jetlink HUD · 코마 주행 데이터를 기다리는 중"
 
         private val BACKGROUND = Color.rgb(11, 13, 16)
         private val GREY = Color.rgb(170, 176, 186)

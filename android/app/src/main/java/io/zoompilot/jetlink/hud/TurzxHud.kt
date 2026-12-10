@@ -202,7 +202,8 @@ class TurzxHud(
                 val jpeg = if (driving) {
                     renderer.encode(clusterFrame, wanted.mirror)
                 } else {
-                    renderer.render(snapshot.value, LocalDateTime.now(), wanted.mirror)
+                    val state = snapshot.value
+                    renderer.render(state, LocalDateTime.now(), wanted.mirror, cluster.status(state.connected))
                 }
                 val t1 = System.nanoTime()
                 display.sendJpeg(jpeg)

@@ -27,6 +27,9 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
     private var version = 0L
     private var fedAt = Long.MIN_VALUE / 2
     private var errorLoggedAt = Long.MIN_VALUE / 2
+    private var received = 0
+    private var receivedAt = 0L
+    private var lastError: String? = null
     private val frame = ByteBuffer.allocateDirect(size.width * size.height * 4).order(ByteOrder.nativeOrder())
 
     /** Why the driving screen is not available, if it is not. */
@@ -38,11 +41,14 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
         val bytes = Native.hudSnapshot(version, 0)
         if (bytes != null && bytes.size > VERSION_BYTES) {
             version = ByteBuffer.wrap(bytes, 0, VERSION_BYTES).order(ByteOrder.LITTLE_ENDIAN).long
+            received += 1
+            receivedAt = now
             if (open()) {
                 val json = bytes.copyOfRange(VERSION_BYTES, bytes.size)
                 if (ClusterNative.nativeFeed(handle, json, json.size)) {
                     fedAt = now
                 } else {
+                    lastError = "snapshot: ${ClusterNative.nativeError()}"
                     logError("HUD snapshot rejected: ${ClusterNative.nativeError()}")
                 }
             }
@@ -55,12 +61,34 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
         val offset = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
         frame.clear()
         if (!ClusterNative.nativeRender(handle, offset, frame)) {
+            lastError = "frame: ${ClusterNative.nativeError()}"
             logError("HUD cluster frame failed: ${ClusterNative.nativeError()}")
             return false
         }
         frame.rewind()
         target.copyPixelsFromBuffer(frame)
+        lastError = null
         return true
+    }
+
+    /**
+     * One line for the status screen saying why the driving screen is not up,
+     * so a photo of the panel tells it: no snapshots from the comma, the
+     * renderer could not start, or a snapshot or frame failed.
+     */
+    fun status(connected: Boolean): String {
+        val reason = failed?.let { "주행 화면 렌더러 실패: $it" }
+            ?: lastError?.let { "주행 화면 오류: $it" }
+            ?: when {
+                received > 0 -> {
+                    val ago = (SystemClock.elapsedRealtime() - receivedAt) / 1000
+                    "HUD 데이터 ${received}개 받음 · 마지막 ${ago}초 전"
+                }
+                connected -> "코마가 HUD 데이터를 보내지 않음 (코마 carrot-rust-dev 필요)"
+                else -> "코마 주행 데이터를 기다리는 중"
+            }
+        val line = "Jetlink ${BuildConfig.VERSION_NAME} · $reason"
+        return if (line.length > STATUS_CHARS) line.take(STATUS_CHARS - 1) + "…" else line
     }
 
     override fun close() {
@@ -130,5 +158,6 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
         /** The comma sends one each inference window (20 Hz); this long without one, the status screen. */
         private const val FRESH_MS = 1500L
         private const val ERROR_LOG_MS = 10_000L
+        private const val STATUS_CHARS = 90
     }
 }
