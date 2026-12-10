@@ -45,6 +45,7 @@ import io.zoompilot.jetlink.device.DeviceHealth
 import io.zoompilot.jetlink.server.Stats
 import io.zoompilot.jetlink.ui.Format
 import io.zoompilot.jetlink.ui.JetlinkTheme
+import io.zoompilot.jetlink.ui.SIDEWAYS_MIN_WIDTH_DP
 import io.zoompilot.jetlink.ui.Thermal
 import io.zoompilot.jetlink.ui.Tone
 import io.zoompilot.jetlink.ui.components.CardSpacing
@@ -79,7 +80,8 @@ enum class CardLayout {
 fun StatusContent(state: StatusState, modifier: Modifier = Modifier, actions: StatusActions = StatusActions()) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val layout = when {
-            maxHeight < 480.dp && maxWidth > maxHeight -> CardLayout.Sideways
+            // Not a Flip's cover screen (wider than tall, but narrow): one column there.
+            maxHeight < 480.dp && maxWidth > maxHeight && maxWidth >= SIDEWAYS_MIN_WIDTH_DP.dp -> CardLayout.Sideways
             maxWidth >= 840.dp -> CardLayout.Columns
             else -> CardLayout.Column
         }

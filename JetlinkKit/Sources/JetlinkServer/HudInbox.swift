@@ -22,15 +22,19 @@ public final class HudInbox: @unchecked Sendable {
 
   public init() {}
 
-  /// One snapshot from the session thread. An oversized one is dropped.
-  func offer(_ payload: UnsafeRawBufferPointer) {
-    guard payload.count <= HudInbox.maxSnapshot else { return }
+  /// One snapshot from the session thread: its number since this inbox
+  /// started, or nil for an oversized one, which is dropped.
+  @discardableResult
+  func offer(_ payload: UnsafeRawBufferPointer) -> Int? {
+    guard payload.count <= HudInbox.maxSnapshot else { return nil }
     let data = Data(payload)
     condition.lock()
     latest = data
     version += 1
+    let number = version
     condition.broadcast()
     condition.unlock()
+    return number
   }
 
   /// The newest snapshot once its version passes `after`, or nil after

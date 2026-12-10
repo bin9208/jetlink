@@ -15,6 +15,9 @@ final class Session: @unchecked Sendable {
   /// with neither a hello nor a model request joined an earlier one.
   private var greeted = false
   private var lastSeq: UInt32 = 0
+  /// HUD snapshots this session handed to the app's panel, for the log.
+  private var hudSnapshots = 0
+  private var hudBytes = 0
   private(set) var request: Request?
   private(set) var frames = 0
   /// The frames this session served, for its summary when it ends.
@@ -208,7 +211,17 @@ final class Session: @unchecked Sendable {
         try error(message.seq, "unknown_message", "type \(message.msgType): no HUD panel here")
         return
       }
-      hud.offer(message.payload)
+      // The phone HUD's evidence in the app log: the first snapshot of a
+      // session, then about once a minute (the comma sends ~10 a second).
+      guard hud.offer(message.payload) != nil else {
+        log.warning("HUD snapshot of \(message.payload.count) bytes dropped: over \(HudInbox.maxSnapshot)")
+        return
+      }
+      hudSnapshots += 1
+      hudBytes += message.payload.count
+      if hudSnapshots == 1 || hudSnapshots % 600 == 0 {
+        log.info("HUD snapshots from the comma: \(hudSnapshots), last \(message.payload.count) bytes, mean \(hudBytes / hudSnapshots) bytes")
+      }
     default: try error(message.seq, "unknown_message", "type \(message.msgType)")
     }
   }
@@ -361,6 +374,7 @@ final class Session: @unchecked Sendable {
     // Carrot's cluster HUD: the comma sends display snapshots only when this says so.
     if host.hooks.hud != nil {
       response["carrot_hud_v1"] = true
+      log.info("hello: carrot_hud_v1 offered (HUD snapshots wanted), comma host \(hello?["carrot_host"] ?? "?")")
     }
     // Over a phone's cable, frames may come as datagrams: a new token each
     // hello, so pieces of the last session's frames count for nothing

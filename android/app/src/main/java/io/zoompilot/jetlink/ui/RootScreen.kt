@@ -92,7 +92,14 @@ fun RootScreen(graph: AppGraph, initialTab: String?, launchBenchmark: Int?) {
     var pushed by rememberSaveable { mutableStateOf(initialPushed(initialTab)) }
     val status = rememberStatusState(graph)
     val configuration = LocalConfiguration.current
-    val sideways = configuration.screenHeightDp < 480 && configuration.screenWidthDp > configuration.screenHeightDp
+    // A phone on its side, not just a short screen: a Galaxy Z Flip's cover
+    // screen (about 360 x 370 dp) is wider than tall too, and as a dashboard
+    // it lost the tabs and cut off the right-hand card.
+    val sideways = configuration.screenHeightDp < 480 &&
+        configuration.screenWidthDp > configuration.screenHeightDp &&
+        configuration.screenWidthDp >= SIDEWAYS_MIN_WIDTH_DP
+    // A cover screen keeps the tabs, icons only, so the cards get the height.
+    val shortScreen = configuration.screenHeightDp < 480
     val showTabs = !(sideways && tab == Tab.Status && pushed == null)
 
     BackHandler(enabled = pushed != null || tab != Tab.Status) {
@@ -125,6 +132,7 @@ fun RootScreen(graph: AppGraph, initialTab: String?, launchBenchmark: Int?) {
                                 },
                                 icon = { Icon(item.icon, contentDescription = null) },
                                 label = { Text(item.title) },
+                                alwaysShowLabel = !shortScreen,
                             )
                         }
                     }
@@ -200,3 +208,10 @@ private fun ShutdownAlert(requests: Int) {
         )
     }
 }
+
+/**
+ * The narrowest screen shown as the sideways dashboard. A phone on its side
+ * is 700 dp or more; a Galaxy Z Flip's cover screen, about 360 dp, keeps the
+ * tabs and the one-column cards.
+ */
+const val SIDEWAYS_MIN_WIDTH_DP = 600

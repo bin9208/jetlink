@@ -10,6 +10,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -30,6 +31,14 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
     private var received = 0
     private var receivedAt = 0L
     private var lastError: String? = null
+
+    // For the log: counts since the last summary, and the summary's time.
+    private var fed = 0
+    private var rendered = 0
+    private var failures = 0
+    private var renderNs = 0L
+    private var summaryAt = SystemClock.elapsedRealtime()
+    private var lastStatus: String? = null
     private val frame = ByteBuffer.allocateDirect(size.width * size.height * 4).order(ByteOrder.nativeOrder())
 
     /** Why the driving screen is not available, if it is not. */
@@ -43,28 +52,60 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
             version = ByteBuffer.wrap(bytes, 0, VERSION_BYTES).order(ByteOrder.LITTLE_ENDIAN).long
             received += 1
             receivedAt = now
+            if (received == 1) Log.i(TAG, "HUD first snapshot from the comma: ${bytes.size - VERSION_BYTES} bytes, version $version")
             if (open()) {
                 val json = bytes.copyOfRange(VERSION_BYTES, bytes.size)
                 if (ClusterNative.nativeFeed(handle, json, json.size)) {
                     fedAt = now
+                    fed += 1
                 } else {
+                    failures += 1
                     lastError = "snapshot: ${ClusterNative.nativeError()}"
                     logError("HUD snapshot rejected: ${ClusterNative.nativeError()}")
                 }
             }
         }
+        summarize(now)
         return handle != 0L && now - fedAt < FRESH_MS
+    }
+
+    /** Every [SUMMARY_MS] while snapshots come or the renderer is up: what the HUD did. */
+    private fun summarize(now: Long) {
+        if (now - summaryAt < SUMMARY_MS) return
+        if (received > 0 || handle != 0L || failed != null) {
+            val frameMs = if (rendered > 0) "%.1f".format(Locale.US, renderNs / 1e6 / rendered) else "-"
+            val state = when {
+                failed != null -> "failed: $failed"
+                handle != 0L -> "open"
+                else -> "not started"
+            }
+            Log.i(
+                TAG,
+                "HUD stats: snapshots $received total (last ${(now - receivedAt) / 1000} s ago), " +
+                    "fed $fed, frames $rendered ($frameMs ms), failures $failures, renderer $state" +
+                    (lastError?.let { ", last error $it" } ?: ""),
+            )
+        }
+        fed = 0
+        rendered = 0
+        failures = 0
+        renderNs = 0
+        summaryAt = now
     }
 
     /** Draws the latest state into [target] (landscape, [size]). */
     fun render(target: Bitmap): Boolean {
         val offset = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
         frame.clear()
+        val started = System.nanoTime()
         if (!ClusterNative.nativeRender(handle, offset, frame)) {
+            failures += 1
             lastError = "frame: ${ClusterNative.nativeError()}"
             logError("HUD cluster frame failed: ${ClusterNative.nativeError()}")
             return false
         }
+        renderNs += System.nanoTime() - started
+        rendered += 1
         frame.rewind()
         target.copyPixelsFromBuffer(frame)
         lastError = null
@@ -88,6 +129,12 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
                 else -> "코마 주행 데이터를 기다리는 중"
             }
         val line = "Jetlink ${BuildConfig.VERSION_NAME} · $reason"
+        // Logged when the reason changes (not the seconds-ago count).
+        val kind = reason.substringBefore(" · ")
+        if (kind != lastStatus) {
+            Log.i(TAG, "HUD status line: $line")
+            lastStatus = kind
+        }
         return if (line.length > STATUS_CHARS) line.take(STATUS_CHARS - 1) + "…" else line
     }
 
@@ -100,8 +147,11 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
     private fun open(): Boolean {
         if (handle != 0L) return true
         if (failed != null) return false
+        Log.i(TAG, "HUD cluster renderer starting ${size.width}x${size.height}")
         val reason = ClusterNative.loadError?.let { "libraries: $it" } ?: try {
+            val extracting = SystemClock.elapsedRealtime()
             val root = assets()
+            Log.i(TAG, "HUD assets ready in ${SystemClock.elapsedRealtime() - extracting} ms: ${root.path}")
             val params = File(context.filesDir, "carrot-hud/params")
             val started = SystemClock.elapsedRealtime()
             handle = ClusterNative.nativeCreate(root.path, params.path, size.width, size.height)
@@ -130,6 +180,8 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
         root.deleteRecursively()
         copy("cluster", root)
         stamp.writeText(want)
+        val files = root.walkTopDown().filter { it.isFile }.toList()
+        Log.i(TAG, "HUD assets copied: ${files.size} files, ${files.sumOf { it.length() } / 1024} KB")
         return root
     }
 
@@ -159,5 +211,6 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
         private const val FRESH_MS = 1500L
         private const val ERROR_LOG_MS = 10_000L
         private const val STATUS_CHARS = 90
+        private const val SUMMARY_MS = 10_000L
     }
 }
