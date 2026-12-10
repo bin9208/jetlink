@@ -36,6 +36,9 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
     private var fed = 0
     private var rendered = 0
     private var failures = 0
+    /** Navigation media pieces taken (since the last summary, and in all). */
+    private var navi = 0
+    private var naviTotal = 0L
     private var renderNs = 0L
     private var summaryAt = SystemClock.elapsedRealtime()
     private var lastStatus: String? = null
@@ -65,6 +68,21 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
                 }
             }
         }
+        if (handle != 0L) {
+            val pieces = Native.hudNavi()
+            if (pieces != null) {
+                val taken = ClusterNative.nativeNavi(handle, pieces, pieces.size)
+                if (taken < 0) {
+                    failures += 1
+                    lastError = "navi: ${ClusterNative.nativeError()}"
+                    logError("HUD navigation media rejected: ${ClusterNative.nativeError()}")
+                } else {
+                    if (naviTotal == 0L && taken > 0) Log.i(TAG, "HUD first navigation media from the comma: $taken pieces, ${pieces.size} bytes")
+                    navi += taken
+                    naviTotal += taken
+                }
+            }
+        }
         summarize(now)
         return handle != 0L && now - fedAt < FRESH_MS
     }
@@ -82,11 +100,12 @@ class ClusterScreen(private val context: Context, private val size: TurzxPacket.
             Log.i(
                 TAG,
                 "HUD stats: snapshots $received total (last ${(now - receivedAt) / 1000} s ago), " +
-                    "fed $fed, frames $rendered ($frameMs ms), failures $failures, renderer $state" +
+                    "fed $fed, navi pieces $navi ($naviTotal total), frames $rendered ($frameMs ms), failures $failures, renderer $state" +
                     (lastError?.let { ", last error $it" } ?: ""),
             )
         }
         fed = 0
+        navi = 0
         rendered = 0
         failures = 0
         renderNs = 0

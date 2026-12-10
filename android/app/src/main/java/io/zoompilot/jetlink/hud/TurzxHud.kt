@@ -9,6 +9,7 @@ import android.hardware.usb.UsbManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import io.zoompilot.jetlink.server.Native
 import io.zoompilot.jetlink.server.Snapshot
 import io.zoompilot.jetlink.settings.HudSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -158,6 +159,7 @@ class TurzxHud(
                 try {
                     serveFrames(display, renderer, cluster, clusterFrame, applied)
                 } finally {
+                    Native.hudPanel(false)
                     cluster.close()
                 }
             }
@@ -196,9 +198,10 @@ class TurzxHud(
                     driving = drawDriving
                     Log.i(TAG, if (driving) "HUD driving screen (comma snapshots)" else "HUD status screen")
                 }
-                // Not Native.hudPanel(true): that turns on the comma's camera
-                // previews (JPEG on the comma, up to 96 KB a snapshot), which
-                // this renderer does not draw yet.
+                // The comma sends camera previews (in each snapshot) and keeps
+                // navigation media for this host only while the panel draws
+                // (carrot_hud_connected), so say so every frame it does.
+                Native.hudPanel(driving)
                 val jpeg = if (driving) {
                     renderer.encode(clusterFrame, wanted.mirror)
                 } else {

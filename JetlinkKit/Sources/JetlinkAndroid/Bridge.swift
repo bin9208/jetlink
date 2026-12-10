@@ -155,6 +155,19 @@
     return array
   }
 
+  /// Navigation media pieces held for the HUD renderer (`HudInbox.takeNavi`),
+  /// or null when there is none. Does not block.
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_hudNavi")
+  public func nativeHudNavi(_ env: Env, _ cls: jclass?) -> jbyteArray? {
+    guard let bytes = Host.shared.hud.takeNavi() else { return nil }
+    guard let array = env.pointee!.pointee.NewByteArray(env, jsize(bytes.count)) else { return nil }
+    bytes.withUnsafeBytes { raw in
+      env.pointee!.pointee.SetByteArrayRegion(
+        env, array, 0, jsize(bytes.count), raw.baseAddress!.assumingMemoryBound(to: jbyte.self))
+    }
+    return array
+  }
+
   /// The app's TURZX panel drew a driving frame (true) or stopped (false):
   /// `carrot_hud_connected` in the telemetry the comma reads.
   @_cdecl("Java_io_zoompilot_jetlink_server_Native_hudPanel")

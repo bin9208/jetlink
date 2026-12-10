@@ -18,6 +18,8 @@ final class Session: @unchecked Sendable {
   /// HUD snapshots this session handed to the app's panel, for the log.
   private var hudSnapshots = 0
   private var hudBytes = 0
+  private var naviPieces = 0
+  private var naviBytes = 0
   private(set) var request: Request?
   private(set) var frames = 0
   /// The frames this session served, for its summary when it ends.
@@ -222,6 +224,18 @@ final class Session: @unchecked Sendable {
       if hudSnapshots == 1 || hudSnapshots % 600 == 0 {
         log.info("HUD snapshots from the comma: \(hudSnapshots), last \(message.payload.count) bytes, mean \(hudBytes / hudSnapshots) bytes")
       }
+    case .naviMedia:
+      guard let hud = host.hooks.hud else {
+        try error(message.seq, "unknown_message", "type \(message.msgType): no HUD panel here")
+        return
+      }
+      // Kept only while the panel draws (`HudInbox.offerNavi`).
+      guard hud.offerNavi(message.payload) else { return }
+      naviPieces += 1
+      naviBytes += message.payload.count
+      if naviPieces == 1 || naviPieces % 2000 == 0 {
+        log.info("HUD navigation media from the comma: \(naviPieces) pieces, \(naviBytes / 1024) KiB")
+      }
     default: try error(message.seq, "unknown_message", "type \(message.msgType)")
     }
   }
@@ -374,7 +388,11 @@ final class Session: @unchecked Sendable {
     // Carrot's cluster HUD: the comma sends display snapshots only when this says so.
     if host.hooks.hud != nil {
       response["carrot_hud_v1"] = true
-      log.info("hello: carrot_hud_v1 offered (HUD snapshots wanted), comma host \(hello?["carrot_host"] ?? "?")")
+      // Navigation media (0x4001): the map video and route images. Two pieces
+      // after each reply (no `carrot_navi_pump_v1`): the map needs far less,
+      // and the driving frames keep the cable first.
+      response["carrot_navi_v1"] = true
+      log.info("hello: carrot_hud_v1 + carrot_navi_v1 offered (HUD snapshots and navigation media wanted), comma host \(hello?["carrot_host"] ?? "?")")
     }
     // Over a phone's cable, frames may come as datagrams: a new token each
     // hello, so pieces of the last session's frames count for nothing

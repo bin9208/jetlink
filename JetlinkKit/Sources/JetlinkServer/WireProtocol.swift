@@ -66,6 +66,10 @@ public enum Wire {
     /// Carrot's cluster HUD: one display snapshot (JSON), no reply. Only a
     /// comma whose hello reply says `carrot_hud_v1` sends it (`HudInbox`).
     case hudSnapshot = 0x4000
+    /// Carrot's navigation media for the HUD: one piece of a `carrotNaviMedia`
+    /// event (24-byte `<QQII` header, at most 32 KiB), no reply. Only a comma
+    /// whose hello reply says `carrot_navi_v1` sends it (`HudInbox`).
+    case naviMedia = 0x4001
     // Carrot's auxiliary vision (`AuxHub`): the comma's small camera models
     // (lane type, visual blind spot) run here beside the driving model. Only
     // a comma whose hello reply says `carrot_aux_v1` sends these; every

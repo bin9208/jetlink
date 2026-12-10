@@ -46,6 +46,12 @@ object Native {
      */
     external fun hudSnapshot(after: Long, timeoutMs: Int): ByteArray?
 
+    /**
+     * Navigation media pieces (the comma's 0x4001) held for the HUD renderer,
+     * each as a little-endian u32 length and the piece; null when none. Does not block.
+     */
+    external fun hudNavi(): ByteArray?
+
     /** The TURZX panel drew a driving frame (true) or stopped (false); the comma reads it as carrot_hud_connected. */
     external fun hudPanel(drawing: Boolean)
 
