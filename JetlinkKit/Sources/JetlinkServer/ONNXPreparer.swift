@@ -71,7 +71,7 @@ public struct ONNXPreparer: ModelPreparer {
   {
     let report = try CoreMLPreparation.prepare(
       source: model, into: directory, layout: layout, cacheKey: cacheKey, experiments: experiments,
-      chunkFrom: CoreMLPreparation.deviceChunkFrom)
+      chunkFrom: CoreMLPreparation.deviceChunkFrom(model: model))
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"

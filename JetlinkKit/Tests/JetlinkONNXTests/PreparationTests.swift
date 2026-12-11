@@ -230,6 +230,21 @@ import Testing
     print("prepared in \(Date().timeIntervalSince(start)) s: \(report)")
   }
 
+  /// A model with the front vector world's camera input goes in chunks from
+  /// the low-memory threshold on every device (n16_fvw2, 956 MB, failed QNN's
+  /// finalize in one piece on a Tab S9 Ultra); the rest keep the device's.
+  @Test func frontVectorWorldModelsChunkOnTwelveGigabyteDevices() {
+    let gib: Int64 = 1 << 30
+    let n16 = ["new_img", "desire", "traffic_convention", "state_img_q"]
+    let fvw = n16 + ["fvw_v", "fvw_tok", "fvw_mask", "fvw_img"]
+    #expect(CoreMLPreparation.chunkFrom(gib, inputs: n16) == gib)
+    #expect(CoreMLPreparation.chunkFrom(gib, inputs: fvw) == CoreMLPreparation.lowMemoryChunkFrom)
+    #expect(CoreMLPreparation.chunkFrom(CoreMLPreparation.lowMemoryChunkFrom, inputs: fvw) == CoreMLPreparation.lowMemoryChunkFrom)
+    let n16fvw2: Int64 = 956_336_588
+    #expect(n16fvw2 < gib && n16fvw2 >= CoreMLPreparation.chunkFrom(gib, inputs: fvw))
+    #expect((n16fvw2 + CoreMLPreparation.chunkWeights - 1) / CoreMLPreparation.chunkWeights == 2)
+  }
+
   /// 8 GB devices (about 7.3 GB reported) take ~800 MB models in chunks;
   /// 12 GB ones, and an unknown device, keep the 1 GiB threshold.
   @Test func lowMemoryDevicesChunkTheEightHundredMegabyteModels() throws {

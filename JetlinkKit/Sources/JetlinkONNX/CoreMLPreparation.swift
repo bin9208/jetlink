@@ -422,6 +422,29 @@ public enum CoreMLPreparation {
   /// `chunkFrom` for this device, from /proc/meminfo's MemTotal.
   public static var deviceChunkFrom: Int64 { chunkFrom(deviceMemory: deviceMemoryTotal()) }
 
+  /// The front vector world's camera input: N16 with its obstacle detector
+  /// and object head merged in (n16_fvw*), a 544x960 branch beside the trunk.
+  public static let frontVectorWorldInput = "fvw_img"
+
+  /// `chunkFrom` for a model with these graph inputs: one with the front
+  /// vector world goes to the Hexagon NPU in chunks from `lowMemoryChunkFrom`
+  /// on every device. n16_fvw2 (956 MB of weights, under a 12 GB device's
+  /// 1 GiB) in one piece failed QNN's finalize with 1002, QNN's memory
+  /// allocation error, twice on a Galaxy Tab S9 Ultra (carrot.80), where N16
+  /// alone (811 MB) compiles. In two chunks, cut at the vision trunk's end,
+  /// each compiled for the V73 on a PC (QNN 2.53: 489 and 391 MB contexts).
+  public static func chunkFrom(_ base: Int64, inputs: [String]) -> Int64 {
+    inputs.contains(frontVectorWorldInput) ? min(base, lowMemoryChunkFrom) : base
+  }
+
+  /// `chunkFrom` for `model` on this device: `deviceChunkFrom`, lower for a
+  /// model `chunkFrom(_:inputs:)` takes in chunks sooner. A model whose
+  /// inputs cannot be read keeps the device's.
+  public static func deviceChunkFrom(model: URL) -> Int64 {
+    let inputs = (try? OnnxMeta.read(contentsOf: model))?.inputs.map(\.name) ?? []
+    return chunkFrom(deviceChunkFrom, inputs: inputs)
+  }
+
   /// The device's RAM in bytes from /proc/meminfo, or nil where there is none.
   public static func deviceMemoryTotal(_ meminfo: String = "/proc/meminfo") -> Int64? {
     guard let text = try? String(contentsOfFile: meminfo, encoding: .utf8) else { return nil }

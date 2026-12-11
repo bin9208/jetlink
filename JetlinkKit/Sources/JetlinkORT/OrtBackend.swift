@@ -216,7 +216,7 @@ public final class OrtBackend: EngineBackend {
   /// variant or an experiment build beside them could not create its
   /// context (QNN error 1002, Galaxy Tab S9, carrot.58).
   public func fillsTheAccelerator(model: URL) -> Bool {
-    profile == .htpWhole && Files.size(of: model) >= CoreMLPreparation.deviceChunkFrom
+    profile == .htpWhole && Files.size(of: model) >= CoreMLPreparation.deviceChunkFrom(model: model)
   }
 
   /// onnxruntime on the CPU for the same chip: what a benchmark checks the
