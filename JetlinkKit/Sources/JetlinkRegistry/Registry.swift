@@ -673,6 +673,12 @@ public enum KnownModels {
       sha256: "1028d9d35c306ddff50c0a4c66a08edb98acf446b7d483c2a0995fbac12a3a40", bytes: 817_530_208,
       name: "N16 KR AG1 (carrot)", shortName: "N16-AG1",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=60beae6857754d2bb11cf945f479e248&fid=60beae6857754d2bb11cf945f479e248&open=normal&ep="),
+    // VWP3D v2 safe: 3D voxel occupancy + 8x16 layer_norm_36 tap + kinematic
+    // B-spline planner (ep08, pipe_lead=0.12s, zero-FP Bayes thresholds 0.85/0.68).
+    Known(
+      sha256: "a0e7e7fdc76825a40846c2aac616a190213c8fbe978384183713b68bdbb39f21", bytes: 809_965_023,
+      name: "N16 VWP3D v2 (carrot)", shortName: "VWP3D-2",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=d5fec3f4fbb349d891827320035a3570&fid=d5fec3f4fbb349d891827320035a3570&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
