@@ -510,7 +510,7 @@ public final class OrtBackend: EngineBackend {
       let contents = (try? FileManager.default.contentsOfDirectory(atPath: artifact.appending(path: cache, directoryHint: .isDirectory).path)) ?? []
       return contents.isEmpty ? "the CoreML cache for \(entry["model"] as? String ?? cache) is empty" : nil
     }
-    if let problem = OrtArtifact.staleMerge(layout: profile.layout, sessions: manifest.count, meta: meta) {
+    if !experiments.contains(.mergedWhole), let problem = OrtArtifact.staleMerge(layout: profile.layout, sessions: manifest.count, meta: meta) {
       throw ArtifactInvalid("\(artifact.lastPathComponent): \(problem)")
     }
     let what = profile.usesCoreML ? "the CoreML model" : "the model"

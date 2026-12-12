@@ -123,6 +123,9 @@ public enum CoreMLPreparation {
     /// the Muls were 11.7% of BMRLNAP's NPU cycles on a Galaxy Tab S9
     /// (carrot.59); each scaled weight rounds once more in fp16.
     case foldLayerScale = "fold-layer-scale"
+    /// A forecast merged onto the driving model in one graph with it, as up
+    /// to carrot.83 (`Split.merged`): what the split is measured against.
+    case mergedWhole = "merged-one-piece"
 
     public static func < (a: Experiment, b: Experiment) -> Bool { a.rawValue < b.rawValue }
 
@@ -143,9 +146,10 @@ public enum CoreMLPreparation {
     /// fold-vision-prescale (no faster than leaving it out).
     public static let swept: [Experiment] = [.foldLayerScale, .chunks3, .noVisionPrescale]
 
-    /// None, then each swept experiment alone, then all three together.
+    /// None, the merged model in one piece, then each swept experiment alone,
+    /// then all three together.
     public static var combinations: [Set<Experiment>] {
-      [[]] + swept.map { [$0] } + [[.foldLayerScale, .chunks3, .noVisionPrescale]]
+      [[], [.mergedWhole]] + swept.map { [$0] } + [[.foldLayerScale, .chunks3, .noVisionPrescale]]
     }
   }
 
@@ -358,7 +362,7 @@ public enum CoreMLPreparation {
       let count = weights < chunkFrom ? 1 : experiments.contains(.chunks3) ? 3 : Int((weights + chunkWeights - 1) / chunkWeights)
       // A forecast merged onto the driving model is a chunk of its own, the
       // last one, and the driving model is cut as it would be alone.
-      let merged = probeRequest == nil ? try Split.merged(model) : nil
+      let merged = probeRequest == nil && !experiments.contains(.mergedWhole) ? try Split.merged(model) : nil
       let chunks = try Split.chunks(merged?.driving ?? model, count: count) + (merged.map { [$0.forecast] } ?? [])
       chunked = chunks.count > 1
       parts = chunked ? chunks.enumerated().map { (chunkName($0.offset), $0.element) } : [("model", model)]

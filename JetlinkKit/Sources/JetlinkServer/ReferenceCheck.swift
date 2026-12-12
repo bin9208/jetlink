@@ -1,4 +1,5 @@
 import Foundation
+import JetlinkONNX
 
 /// After a benchmark on an accelerator: the same model on the CPU, fed the
 /// same frames, to show whether the accelerator computes the model right.
@@ -17,6 +18,11 @@ struct ReferenceComparison {
   private let planEnd: Int
   private let lanes: Range<Int>?
   private let lead: Int?
+  private let action: Int?
+  /// Signed, accelerator less CPU: the steering the model asks for, m/s^2 to
+  /// the right. The plan's end is ten seconds out and moves metres on rounding
+  /// alone; this is what turns the wheel.
+  private var dSteer: [Float] = []
   private var dy: [Float] = [], dx: [Float] = [], dLanes: [Float] = [], dLead: [Float] = []
   private var worst = (frame: 0, dy: Float(0))
 
@@ -37,6 +43,7 @@ struct ReferenceComparison {
       lanes = nil
     }
     lead = spec.outputSlices.first(where: { $0.name == "lead" })?.start
+    action = spec.outputSlices.first(where: { $0.name == "action" })?.start
   }
 
   mutating func record(frame: Int, accelerator a: [Float], cpu c: [Float]) {
@@ -49,6 +56,7 @@ struct ReferenceComparison {
       dLanes.append(m)
     }
     if let lead { dLead.append(abs(a[lead] - c[lead])) }
+    if let action { dSteer.append(a[action] - c[action]) }
     if y > worst.dy { worst = (frame, y) }
   }
 
@@ -61,6 +69,11 @@ struct ReferenceComparison {
     line += ", plan end x \(text(dx)) m"
     if !dLanes.isEmpty { line += ", lane lines \(text(dLanes))" }
     if !dLead.isEmpty { line += ", lead x \(text(dLead)) m" }
+    if !dSteer.isEmpty {
+      line += String(
+        format: ", steering signed mean %+.3f max %.3f m/s2", Double(dSteer.reduce(0, +)) / Double(dSteer.count),
+        Double(dSteer.map(abs).max() ?? 0))
+    }
     line += String(format: "; worst plan end y at frame %d", worst.frame)
     return line
   }
@@ -117,7 +130,12 @@ extension EngineHost {
         synthetic.append(CameraFrame(warped: warped, packed: zeros))
       }
       var cpuMs: [Double] = []
-      let sweep = backend.experimentBackends()
+      // the one-piece build is another build only for a model with a forecast
+      // merged onto it
+      let mergedModel = spec.inputShapes.contains { $0.name.hasPrefix(Split.mergedStatePrefix) }
+      let sweep = backend.experimentBackends().filter {
+        mergedModel || $0.name != CoreMLPreparation.Experiment.mergedWhole.rawValue
+      }
 
       func read(_ staging: any FrameStaging, _ type: ElementType, into out: inout [Float]) -> Bool {
         let p = staging.layout.output!
