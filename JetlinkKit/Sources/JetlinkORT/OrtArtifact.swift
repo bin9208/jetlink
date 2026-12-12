@@ -1,5 +1,6 @@
 import Foundation
 import JetlinkKit
+import JetlinkONNX
 import JetlinkServer
 
 /// An onnxruntime artifact as OrtBackend builds and loads it: a directory
@@ -35,6 +36,17 @@ enum OrtArtifact {
       throw ArtifactInvalid("\(name): \(problem)")
     }
     return (manifest, meta)
+  }
+
+  /// What is wrong with an NPU artifact of a driving model with a forecast
+  /// merged onto it, compiled in one piece up to carrot.83 (`Split.merged`),
+  /// or nil. The preparation's version stays: other models need no rebuild.
+  static func staleMerge(layout: CoreMLPreparation.Layout, sessions: Int, meta: [String: Any]) -> String? {
+    guard layout == .hexagonWhole, sessions == 1,
+      let inputs = (meta["spec"] as? [String: Any])?["input_shapes"] as? [String: Any],
+      inputs.keys.contains(where: { $0.hasPrefix(Split.mergedStatePrefix) })
+    else { return nil }
+    return "the forecast merged onto this model was compiled in one piece with it"
   }
 
   /// The sidecar keys every build writes, as the Python backend names them.

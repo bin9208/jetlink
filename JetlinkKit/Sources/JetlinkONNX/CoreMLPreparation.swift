@@ -356,7 +356,10 @@ public enum CoreMLPreparation {
       // `chunkWeights`, compiled one at a time, it holds a chunk's share.
       let weights = g.initializers.reduce(Int64(0)) { $0 + Int64($1.raw?.count ?? 0) }
       let count = weights < chunkFrom ? 1 : experiments.contains(.chunks3) ? 3 : Int((weights + chunkWeights - 1) / chunkWeights)
-      let chunks = try Split.chunks(model, count: count)
+      // A forecast merged onto the driving model is a chunk of its own, the
+      // last one, and the driving model is cut as it would be alone.
+      let merged = probeRequest == nil ? try Split.merged(model) : nil
+      let chunks = try Split.chunks(merged?.driving ?? model, count: count) + (merged.map { [$0.forecast] } ?? [])
       chunked = chunks.count > 1
       parts = chunked ? chunks.enumerated().map { (chunkName($0.offset), $0.element) } : [("model", model)]
     case .whole, .aneWhole, .plain:

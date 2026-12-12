@@ -3,7 +3,7 @@ import Foundation
 /// onnx_patch.split_vision_policy: the graph cut where the image-only trunk
 /// ends, as (vision, policy), each part made the way
 /// `onnx.utils.Extractor.extract_model` makes it.
-enum Split {
+public enum Split {
   static func visionPolicy(_ model: Model) throws -> (vision: Model, policy: Model) {
     guard let g = model.graph else { throw OnnxError("the model has no graph") }
     let mask = try visionMask(g)
@@ -92,6 +92,89 @@ enum Split {
       start = end + 1
     }
     return models
+  }
+
+  /// The names a model merged onto N16 (or N16 KR NOO2) gives the nodes and
+  /// the state inputs of its route forecast, `n16_noo2_intent*`.
+  public static let mergedPrefix = "intent_"
+  public static let mergedStatePrefix = "state_intent_"
+
+  /// A driving model with the route forecast merged onto it, as (the driving
+  /// model, the forecast), run one after the other; nil for any other model.
+  ///
+  /// For the Hexagon NPU: QNN 2.42 (onnxruntime 1.29's) compiling both in one
+  /// graph computes the driving model itself wrong. Simulated for the V73 on a
+  /// PC, n16_noo2_intent_steer2's steering output came out 0.2 off on each of
+  /// three frames and the plan up to 13 cm off at 40 m, where N16 KR NOO2
+  /// alone stays within 0.03 and 3 cm, and the two parts apart within 0.01
+  /// and 1 cm. In QNN 2.53 the one graph is right too.
+  ///
+  /// The forecast's part is its own nodes (`mergedPrefix`), those that read
+  /// its states, and all that read what those make (the assist on `outputs`).
+  /// What crosses needs a recorded type and shape; a Cast's is its input's
+  /// shape. The maker of any other goes into the forecast's part too.
+  static func merged(_ model: Model) throws -> (driving: Model, forecast: Model)? {
+    guard let g = model.graph, g.inputs.contains(where: { $0.key.hasPrefix(mergedStatePrefix) }) else { return nil }
+    let initializers = Set(g.initializers.map(\.key))
+    var types: [String: ValueInfo] = [:]
+    for vi in g.valueInfo + g.inputs + g.outputs
+    where vi.elemType != 0 && (vi.shape.map { $0.dims.allSatisfy { $0.value != nil } } ?? false) {
+      types[vi.key] = vi
+    }
+    var added: [ValueInfo] = []
+    for node in g.nodes where node.op == "Cast" && node.inputs.count == 1 && node.outputs.count == 1 {
+      guard types[node.outputs[0]] == nil, let dims = types[node.inputs[0]]?.shape?.dims, let to = node.attribute("to")?.i else { continue }
+      let vi = ValueInfo.tensor(node.outputs[0], Int32(to), dims.map { $0.value! })
+      types[vi.key] = vi
+      added.append(vi)
+    }
+
+    var forecast = g.nodes.map { node in
+      (node.name ?? "").hasPrefix(mergedPrefix) || node.outputs.contains { $0.hasPrefix(mergedPrefix) }
+        || node.inputs.contains { $0.hasPrefix(mergedStatePrefix) }
+    }
+    guard forecast.contains(true) else { return nil }
+    var handed: [String] = []
+    while true {
+      // the graph is in topological order: one pass reaches every reader
+      var made = Set<String>()
+      for (k, node) in g.nodes.enumerated() {
+        if !forecast[k], node.inputs.contains(where: made.contains) { forecast[k] = true }
+        if forecast[k] { made.formUnion(node.outputs) }
+      }
+      var read = Set<String>()
+      for (k, node) in g.nodes.enumerated() where forecast[k] { read.formUnion(node.inputs) }
+      handed = []
+      var moved = false
+      for (k, node) in g.nodes.enumerated() where !forecast[k] {
+        // a node on constants alone is made again in each part that reads it
+        if node.inputs.allSatisfy({ $0.isEmpty || initializers.contains($0) }) { continue }
+        let crossing = node.outputs.filter { !$0.isEmpty && read.contains($0) }
+        if crossing.contains(where: { types[$0] == nil }) {
+          forecast[k] = true
+          moved = true
+        } else {
+          handed += crossing
+        }
+      }
+      if !moved { break }
+    }
+    guard forecast.contains(false), !handed.isEmpty else { return nil }
+
+    var typed = model
+    typed.graph?.valueInfo += added.filter { handed.contains($0.key) }
+    let extractor = try Extractor(typed)
+    var madeBy: [String: Bool] = [:]
+    for (k, node) in g.nodes.enumerated() { for name in node.outputs { madeBy[name] = forecast[k] } }
+    let outputs = g.outputs.map(\.key)
+    func part(_ isForecast: Bool, _ crossing: [String]) throws -> Model {
+      var reads = Set<String>()
+      for (k, node) in g.nodes.enumerated() where forecast[k] == isForecast { reads.formUnion(node.inputs) }
+      let inputs = (isForecast ? crossing : []) + g.inputs.map(\.key).filter(reads.contains)
+      let gives = outputs.filter { madeBy[$0] == isForecast }
+      return try extractor.extract(inputs: inputs, outputs: (isForecast ? [] : crossing.filter { !gives.contains($0) }) + gives)
+    }
+    return (try part(false, handed), try part(true, handed))
   }
 
   /// Tensors made from the graph's inputs other than the images, and

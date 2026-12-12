@@ -362,6 +362,50 @@ import Testing
     }
   }
 
+  /// A forecast merged onto the driving model (`n16_noo2_intent*`) is cut off
+  /// it: the driving model keeps its nodes, states and cast of its outputs,
+  /// and what crosses has a type.
+  @Test func mergedForecastIsAPartOfItsOwn() throws {
+    var b = OnnxGraphBuilder()
+    b.input("new_img", DataType.float16, [1, 4])
+    b.input("navigation", DataType.float, [1, 2])
+    b.input("state_feat_q", DataType.float16, [1, 4])
+    b.input("state_intent_nav_q", DataType.float16, [1, 2])
+    b.node("Add", ["new_img", "state_feat_q"], ["view"])
+    b.valueInfo("view", DataType.float16, [1, 4])
+    b.node("Cast", ["view"], ["outputs_base"], [.int("to", Int64(DataType.float))])
+    b.node("Identity", ["view"], ["next_state_feat_q"])
+    b.fp32("w", [4, 1], [1, 1, 1, 1])
+    b.node("MatMul", ["outputs_base", "w"], ["aux"])  // no recorded type: goes with its reader
+    b.node("Cast", ["navigation"], ["intent_nav"], [.int("to", Int64(DataType.float16))])
+    b.node("Add", ["intent_nav", "state_intent_nav_q"], ["next_state_intent_nav_q"])
+    b.node("Cast", ["view"], ["intent_feat"], [.int("to", Int64(DataType.float))])
+    b.node("Add", ["outputs_base", "intent_feat"], ["steered"])
+    b.node("Concat", ["steered", "aux"], ["outputs"], [.int("axis", 1)])
+    b.output("outputs", DataType.float, [1, 5])
+    b.output("next_state_feat_q", DataType.float16, [1, 4])
+    b.output("next_state_intent_nav_q", DataType.float16, [1, 2])
+    var model = Model()
+    model.irVersion = 8
+    model.graph = b.graph
+
+    let parts = try #require(try Split.merged(model))
+    let (driving, forecast) = (parts.driving.graph!, parts.forecast.graph!)
+    #expect(driving.nodes.flatMap(\.outputs) == ["view", "outputs_base", "next_state_feat_q"])
+    #expect(driving.inputs.map(\.key) == ["new_img", "state_feat_q"])
+    #expect(driving.outputs.map(\.key) == ["view", "outputs_base", "next_state_feat_q"])
+    #expect(driving.outputs[1].elemType == DataType.float)
+    #expect(driving.outputs[1].shape?.dims.map(\.value) == [1, 4])
+    #expect(forecast.inputs.map(\.key) == ["view", "outputs_base", "navigation", "state_intent_nav_q"])
+    #expect(forecast.outputs.map(\.key) == ["outputs", "next_state_intent_nav_q"])
+    #expect(driving.nodes.count + forecast.nodes.count == b.graph.nodes.count)
+
+    // without the forecast's states it is another model, and stays whole
+    b.graph.inputs.removeAll { $0.key == "state_intent_nav_q" }
+    model.graph = b.graph
+    #expect(try Split.merged(model) == nil)
+  }
+
   /// A source tensor that writes data_location DEFAULT out (BMRLNAP v3's do)
   /// is still EXTERNAL once moved: its own field goes, it does not follow and win.
   @Test func movedTensorDropsItsOwnDataLocation() throws {
