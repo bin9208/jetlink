@@ -135,6 +135,8 @@ data class Intent(
     val headingDeg: Double = 0.0,
     val speedKph: Double = 0.0,
     val routed: Boolean = false,
+    /** The curvature (1/m) added to the steering this frame; null when the graph only shows the forecast. */
+    val assist: Double? = null,
 )
 
 @Serializable

@@ -634,7 +634,7 @@ final class Session: @unchecked Sendable {
   /// The `intent` output of the frame just run, for the app's display; nil for
   /// a graph without one. A bad value there never touches the driving reply.
   private func forecast(_ loaded: Loaded) -> [Float]? {
-    guard let io = loaded.engine.outputs[ModelConstants.intent], io.count == IntentForecast.count,
+    guard let io = loaded.engine.outputs[ModelConstants.intent], [IntentForecast.count, IntentForecast.assistCount].contains(io.count),
       let out = loaded.engine.output(ModelConstants.intent)
     else { return nil }
     var values = [Float](repeating: 0, count: io.count)

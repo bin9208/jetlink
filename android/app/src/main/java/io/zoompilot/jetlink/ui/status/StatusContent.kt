@@ -255,12 +255,13 @@ private fun RowScope.NooTile(state: StatusState) {
     )
 }
 
-/** What the merged route forecast (codex's intent) sees ahead; nothing steers by it. */
+/** What the merged route forecast (codex's intent) sees ahead, and whether it is helping to steer. */
 @Composable
 private fun RowScope.IntentTile(state: StatusState) {
     val colors = JetlinkTheme.colors
     val text = NooText.intent(state.noo?.intent)
-    MetricTile("Intent (표시만)", Icons.Filled.Navigation, colors.tone(text.tone), text.value, tile(), note = text.note, noteColor = null)
+    val icon = if (text.tone == Tone.Neutral) colors.secondaryText else colors.tone(text.tone)
+    MetricTile(NooText.intentTitle(state.noo?.intent), Icons.Filled.Navigation, icon, text.value, tile(), note = text.note, noteColor = null)
 }
 
 private fun batteryIcon(health: DeviceHealth): ImageVector {

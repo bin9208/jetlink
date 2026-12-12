@@ -49,7 +49,8 @@ public struct NooStatus: Codable, Sendable, Equatable {
 
 /// What a graph with an `intent` output forecasts on the last frame: where the
 /// car goes over the next metres of road, from the two cameras and the route.
-/// Shown in the app only; nothing steers by it.
+/// A graph with the steering assist (`assistCount` floats) also raises its own
+/// steering output toward this path in a turn on the route, and says by how much.
 public struct IntentForecast: Codable, Sendable, Equatable {
   /// Metres to the left 20 and 30 m of travel ahead, and the heading change
   /// there in degrees, left positive.
@@ -60,18 +61,24 @@ public struct IntentForecast: Codable, Sendable, Equatable {
   public let speedKph: Double
   /// The route replaced the camera-only path on this frame.
   public let routed: Bool
+  /// The curvature (1/m) the graph added to its steering this frame; nil for
+  /// a graph that only shows the forecast.
+  public let assist: Double?
 
   public static let count = 64
+  /// `count`, then the added curvature.
+  public static let assistCount = 65
 
   /// `intent`'s floats: 8 x (x, y, heading) each 5 m, 8 x (x, y, heading,
   /// speed) each 0.5 s, diverges, retimed, selected, arc weight, then the
   /// speed, yaw rate and navigation lag the graph worked out for itself.
   public init?(_ values: [Float]) {
-    guard values.count == Self.count, values.allSatisfy(\.isFinite) else { return nil }
+    guard values.count == Self.count || values.count == Self.assistCount, values.allSatisfy(\.isFinite) else { return nil }
     leftNearM = Double(values[3 * 3 + 1])
     leftFarM = Double(values[5 * 3 + 1])
     headingDeg = Double(values[5 * 3 + 2]) * 180 / .pi
     speedKph = Double(values[60]) * 3.6
     routed = values[56] > 0.5
+    assist = values.count == Self.assistCount ? Double(abs(values[64])) : nil
   }
 }

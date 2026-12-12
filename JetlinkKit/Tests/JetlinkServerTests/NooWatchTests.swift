@@ -94,6 +94,8 @@ import Testing
     packed.withUnsafeBytes { watch.offer(sha256: spec.sha256, spec: spec, packed: $0.baseAddress!, forecast: values, now: 1) }
     let intent = try #require(watch.status(now: 1)?.intent)
     #expect(abs(intent.leftFarM - 4.5) < 0.001 && abs(intent.headingDeg - 30) < 0.001 && abs(intent.speedKph - 36) < 0.001 && intent.routed)
+    #expect(intent.assist == nil)
+    #expect(try #require(IntentForecast(values + [-0.01])?.assist) - 0.01 < 0.0001)
     values[3] = .nan
     packed.withUnsafeBytes { watch.offer(sha256: spec.sha256, spec: spec, packed: $0.baseAddress!, forecast: values, now: 2) }
     #expect(watch.status(now: 2)?.intent == nil)

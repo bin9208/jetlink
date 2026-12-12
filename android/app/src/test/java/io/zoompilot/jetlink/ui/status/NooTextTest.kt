@@ -40,5 +40,9 @@ class NooTextTest {
         assertEquals("좌회전", left.value)
         assertEquals("30 m 앞 좌 4.5 m · 31° · 22 km/h · 경로", left.note)
         assertEquals("직진", NooText.intent(Intent()).value)
+        assertEquals("Intent (표시만)", NooText.intentTitle(Intent()))
+        assertEquals("Intent 조향 보조", NooText.intentTitle(Intent(assist = 0.0)))
+        assertEquals(Tone.Neutral, NooText.intent(Intent(assist = 0.0)).tone)
+        assertEquals("조향 보조 중 · 30 m 앞 좌 0.0 m · 0° · 0 km/h", NooText.intent(Intent(assist = 0.01)).note)
     }
 }

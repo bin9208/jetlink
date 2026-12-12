@@ -20,7 +20,7 @@ public enum ModelConstants {
   public static let navigation = "navigation"
   public static let stateOutputPrefix = "next_"
   /// A route forecast beside the driving output (n16_*_intent), for the app's
-  /// display only: it never goes to the comma.
+  /// display: this output itself never goes to the comma.
   public static let intent = "intent"
 }
 

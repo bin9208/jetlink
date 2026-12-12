@@ -20,6 +20,9 @@ object NooText {
         else -> Tile("대기", "경로 안내 없음 · ATC", Tone.Warning)
     }
 
+    /** The tile's name says whether the loaded graph steers by the forecast. */
+    fun intentTitle(intent: Intent?): String = if (intent?.assist != null) "Intent 조향 보조" else "Intent (표시만)"
+
     /** The intent tile: which way the merged forecast says the road ahead is driven. */
     fun intent(intent: Intent?): Tile {
         if (intent == null) return Tile("—", "예측 기다리는 중", Tone.Neutral)
@@ -36,7 +39,9 @@ object NooText {
             Locale.ROOT, "30 m 앞 %s %.1f m · %.0f° · %.0f km/h%s",
             side, kotlin.math.abs(intent.leftFarM), kotlin.math.abs(heading), intent.speedKph, if (intent.routed) " · 경로" else "",
         )
-        return Tile(value, note, Tone.Good)
+        // 0.002 1/m is a 500 m radius: less than that nobody feels
+        val assist = intent.assist ?: return Tile(value, note, Tone.Neutral)
+        return if (assist >= 0.002) Tile(value, "조향 보조 중 · $note", Tone.Good) else Tile(value, note, Tone.Neutral)
     }
 
     /** "좌회전 · 320 m": the maneuver the model is given and how far. */
