@@ -144,7 +144,10 @@ private fun Cards(state: StatusState, layout: CardLayout, actions: StatusActions
                 if (serving != null) {
                     LatencyCard(serving, compact = true)
                     LinkTiles(serving)
-                    MetricRow { NooTile(state) }
+                    MetricRow {
+            NooTile(state)
+            if (state.noo?.intent != null) IntentTile(state)
+        }
                 } else {
                     DeviceTiles(state)
                 }
@@ -250,6 +253,14 @@ private fun RowScope.NooTile(state: StatusState) {
         note = text.note,
         noteColor = colors.tone(text.tone),
     )
+}
+
+/** What the merged route forecast (codex's intent) sees ahead; nothing steers by it. */
+@Composable
+private fun RowScope.IntentTile(state: StatusState) {
+    val colors = JetlinkTheme.colors
+    val text = NooText.intent(state.noo?.intent)
+    MetricTile("Intent (표시만)", Icons.Filled.Navigation, colors.tone(text.tone), text.value, tile(), note = text.note, noteColor = null)
 }
 
 private fun batteryIcon(health: DeviceHealth): ImageVector {

@@ -247,7 +247,7 @@ public final class EngineHost: @unchecked Sendable {
       return ["state": "none", "detail": "", "sha256": NSNull(), "chunk": chunk]
     }
     if let loaded, loaded.sha256 == sha256, frameSkip == nil || loaded.spec.frameSkip == frameSkip {
-      return ["state": "ready", "detail": "", "sha256": sha256, "chunk": chunk, "spec": loaded.spec.dictionary()]
+      return ["state": "ready", "detail": "", "sha256": sha256, "chunk": chunk, "spec": loaded.spec.wireDictionary()]
     }
     if let job, job.sha256 == sha256, job.state != .ready {
       return ["state": job.state.rawValue, "detail": job.detail, "sha256": sha256, "chunk": chunk]
@@ -338,7 +338,7 @@ public final class EngineHost: @unchecked Sendable {
   }
 
   private func readyStatus(_ loaded: Loaded) -> [String: Any] {
-    ["state": "ready", "detail": "", "sha256": loaded.sha256, "chunk": ModelConstants.chunk, "spec": loaded.spec.dictionary()]
+    ["state": "ready", "detail": "", "sha256": loaded.sha256, "chunk": ModelConstants.chunk, "spec": loaded.spec.wireDictionary()]
   }
 
   /// The spec a cached artifact's sidecar carries, if it has one.

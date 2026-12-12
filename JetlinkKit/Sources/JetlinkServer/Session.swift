@@ -589,7 +589,8 @@ final class Session: @unchecked Sendable {
       host.roadFrames?.offer(
         sha256: loaded.sha256, warped: warped, warpedBytes: layout.warpedBytes, packed: warped + layout.warpedBytes,
         packedBytes: loaded.spec.packedBytes)
-      host.noo.offer(sha256: loaded.sha256, spec: loaded.spec, packed: warped + layout.warpedBytes, now: host.lastSeenAt)
+      host.noo.offer(
+        sha256: loaded.sha256, spec: loaded.spec, packed: warped + layout.warpedBytes, forecast: forecast(loaded), now: host.lastSeenAt)
     } catch {
       log.error("inference failed: \(String(describing: error))")
       status = .inferFailed
@@ -628,6 +629,21 @@ final class Session: @unchecked Sendable {
       frameID: frameID, status: status, gpuUs: loaded.engine.lastGpuUs, queueUs: queueUs, totalUs: microseconds(since: started),
       outputCount: replied ? count : 0, hidden: replied && !flags.contains(.wantHidden) ? layout.hidden : nil,
       wantsState: flags.contains(.wantState), ran: true, failure: failure)
+  }
+
+  /// The `intent` output of the frame just run, for the app's display; nil for
+  /// a graph without one. A bad value there never touches the driving reply.
+  private func forecast(_ loaded: Loaded) -> [Float]? {
+    guard let io = loaded.engine.outputs[ModelConstants.intent], io.count == IntentForecast.count,
+      let out = loaded.engine.output(ModelConstants.intent)
+    else { return nil }
+    var values = [Float](repeating: 0, count: io.count)
+    switch io.type {
+    case .float: values.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from: out.assumingMemoryBound(to: Float.self), count: io.count) }
+    case .float16: values.withUnsafeMutableBufferPointer { Convert.f16ToF32(out, $0.baseAddress!, count: io.count) }
+    default: return nil
+    }
+    return values
   }
 
   private func onShutdown(_ message: Message) throws {

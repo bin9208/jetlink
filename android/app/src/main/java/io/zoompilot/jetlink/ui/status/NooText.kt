@@ -1,5 +1,6 @@
 package io.zoompilot.jetlink.ui.status
 
+import io.zoompilot.jetlink.server.Intent
 import io.zoompilot.jetlink.server.Noo
 import io.zoompilot.jetlink.ui.Tone
 import java.util.Locale
@@ -17,6 +18,25 @@ object NooText {
         !noo.model -> Tile("꺼짐", "NOO 모델 아님 · ATC", Tone.Neutral)
         noo.active -> Tile("작동 중", maneuver(noo.command, noo.distanceM), Tone.Good)
         else -> Tile("대기", "경로 안내 없음 · ATC", Tone.Warning)
+    }
+
+    /** The intent tile: which way the merged forecast says the road ahead is driven. */
+    fun intent(intent: Intent?): Tile {
+        if (intent == null) return Tile("—", "예측 기다리는 중", Tone.Neutral)
+        val heading = intent.headingDeg
+        val value = when {
+            heading >= 23 -> "좌회전"
+            heading <= -23 -> "우회전"
+            heading >= 6 -> "왼쪽으로"
+            heading <= -6 -> "오른쪽으로"
+            else -> "직진"
+        }
+        val side = if (intent.leftFarM >= 0) "좌" else "우"
+        val note = String.format(
+            Locale.ROOT, "30 m 앞 %s %.1f m · %.0f° · %.0f km/h%s",
+            side, kotlin.math.abs(intent.leftFarM), kotlin.math.abs(heading), intent.speedKph, if (intent.routed) " · 경로" else "",
+        )
+        return Tile(value, note, Tone.Good)
     }
 
     /** "좌회전 · 320 m": the maneuver the model is given and how far. */

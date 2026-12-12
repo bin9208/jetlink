@@ -12,11 +12,18 @@ final class NooWatch: @unchecked Sendable {
   private var command: Int?
   private var distanceM: Double?
   private var activeAt: TimeInterval = -.infinity
+  private var intent: IntentForecast?
+  private var intentAt: TimeInterval = -.infinity
 
   /// A frame the model ran; `packed` is its floats after the image, as arrived.
-  func offer(sha256: String, spec: ModelSpec, packed: UnsafeRawPointer, now: TimeInterval) {
+  /// `forecast` is the graph's `intent` output, when it has one.
+  func offer(sha256: String, spec: ModelSpec, packed: UnsafeRawPointer, forecast: [Float]? = nil, now: TimeInterval) {
     lock.lock()
     defer { lock.unlock() }
+    if let forecast {
+      intent = IntentForecast(forecast)
+      intentAt = now
+    }
     if sha256 != self.sha256 {
       self.sha256 = sha256
       range = spec.packedLayout.first { $0.name == ModelConstants.navigation }?.range
@@ -43,7 +50,9 @@ final class NooWatch: @unchecked Sendable {
     guard !sha256.isEmpty else { return nil }
     guard range != nil else { return NooStatus(model: false, active: false) }
     let active = now - activeAt < NooStatus.hold
-    return NooStatus(model: true, active: active, command: active ? command : nil, distanceM: active ? distanceM : nil)
+    return NooStatus(
+      model: true, active: active, command: active ? command : nil, distanceM: active ? distanceM : nil,
+      intent: now - intentAt < NooStatus.hold ? intent : nil)
   }
 
   /// The comma went: the next one starts from nothing.
@@ -54,6 +63,8 @@ final class NooWatch: @unchecked Sendable {
     command = nil
     distanceM = nil
     activeAt = -.infinity
+    intent = nil
+    intentAt = -.infinity
     lock.unlock()
   }
 }

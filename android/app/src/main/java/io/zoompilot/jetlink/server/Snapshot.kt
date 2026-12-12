@@ -123,6 +123,18 @@ data class Noo(
     /** That maneuver as a Valhalla command, and how far ahead. */
     val command: Int? = null,
     val distanceM: Double? = null,
+    /** The graph's route forecast (N16 with the intent model merged in); display only. */
+    val intent: Intent? = null,
+)
+
+/** JetlinkKit's IntentForecast: where the car goes 20 and 30 m ahead, left positive. */
+@Serializable
+data class Intent(
+    val leftNearM: Double = 0.0,
+    val leftFarM: Double = 0.0,
+    val headingDeg: Double = 0.0,
+    val speedKph: Double = 0.0,
+    val routed: Boolean = false,
 )
 
 @Serializable

@@ -75,4 +75,42 @@ import Testing
     let maneuver = floats.withUnsafeBufferPointer(NooStatus.maneuver)
     #expect(maneuver?.command == 24 && maneuver?.distanceM == 250)
   }
+
+  @Test("An intent output is the app's: shown, but not in the spec a comma is told")
+  func intentStaysHere() throws {
+    let spec = ModelSpec(
+      sha256: n16.sha256, nbytes: n16.nbytes, frameSkip: n16.frameSkip, inputShapes: n16.inputShapes,
+      outputShapes: n16.outputShapes + [NamedShape("intent", [1, 64])], outputSlices: n16.outputSlices, checkpoint: n16.checkpoint)
+    #expect(try ModelSpec.from(spec.wireDictionary()) == ModelSpec.from(n16.dictionary()))
+    #expect(try #require(ModelSpec.from(spec.dictionary()).output("intent")) == [1, 64])
+
+    var values = [Float](repeating: 0, count: 64)
+    values[16] = 4.5
+    values[17] = .pi / 6
+    values[56] = 1
+    values[60] = 10
+    let watch = NooWatch()
+    let packed = [Float](repeating: 0, count: spec.packedCount)
+    packed.withUnsafeBytes { watch.offer(sha256: spec.sha256, spec: spec, packed: $0.baseAddress!, forecast: values, now: 1) }
+    let intent = try #require(watch.status(now: 1)?.intent)
+    #expect(abs(intent.leftFarM - 4.5) < 0.001 && abs(intent.headingDeg - 30) < 0.001 && abs(intent.speedKph - 36) < 0.001 && intent.routed)
+    values[3] = .nan
+    packed.withUnsafeBytes { watch.offer(sha256: spec.sha256, spec: spec, packed: $0.baseAddress!, forecast: values, now: 2) }
+    #expect(watch.status(now: 2)?.intent == nil)
+  }
+
+  @Test("The NOO input v0 names its turn from the one-hot at 16")
+  func versionZeroManeuver() {
+    var floats = [Float](repeating: 0, count: 47)
+    floats[4] = 0.6
+    floats[17] = 1
+    floats[24] = 1.2
+    floats[45] = 1
+    floats[46] = 1
+    let left = floats.withUnsafeBufferPointer(NooStatus.maneuver)
+    #expect(left?.command == 15 && abs((left?.distanceM ?? 0) - 120) < 0.01)
+    floats[17] = 0
+    floats[16] = 1
+    #expect(floats.withUnsafeBufferPointer(NooStatus.maneuver) == nil)
+  }
 }

@@ -1,5 +1,6 @@
 package io.zoompilot.jetlink.ui.status
 
+import io.zoompilot.jetlink.server.Intent
 import io.zoompilot.jetlink.server.Noo
 import io.zoompilot.jetlink.ui.Tone
 import org.junit.Assert.assertEquals
@@ -31,5 +32,13 @@ class NooTextTest {
     fun beforeFramesNothingIsClaimed() {
         assertEquals("콤마 연결 안 됨", NooText.tile(null, connected = false).note)
         assertEquals("프레임 기다리는 중", NooText.tile(null, connected = true).note)
+    }
+
+    @Test
+    fun theForecastSaysWhichWay() {
+        val left = NooText.intent(Intent(leftFarM = 4.52, headingDeg = 31.0, speedKph = 22.0, routed = true))
+        assertEquals("좌회전", left.value)
+        assertEquals("30 m 앞 좌 4.5 m · 31° · 22 km/h · 경로", left.note)
+        assertEquals("직진", NooText.intent(Intent()).value)
     }
 }

@@ -19,6 +19,9 @@ public enum ModelConstants {
   /// carrot's N16: the next maneuver (1, 47), in the packed floats.
   public static let navigation = "navigation"
   public static let stateOutputPrefix = "next_"
+  /// A route forecast beside the driving output (n16_*_intent), for the app's
+  /// display only: it never goes to the comma.
+  public static let intent = "intent"
 }
 
 public struct NamedShape: Sendable, Equatable {
@@ -244,6 +247,18 @@ public struct ModelSpec: Sendable, Equatable {
       case .missing(let field): return "model spec has no valid \(field)"
       }
     }
+  }
+
+  /// The spec as a comma is told it: without the outputs only the app reads
+  /// (`intent`). openpilot's contract check counts the outputs, the driving
+  /// one and each state's, and refuses a model with any more.
+  public func wireDictionary() -> [String: Any] {
+    guard output(ModelConstants.intent) != nil else { return dictionary() }
+    let shown = outputShapes.filter { $0.name != ModelConstants.intent }
+    return ModelSpec(
+      sha256: sha256, nbytes: nbytes, frameSkip: frameSkip, inputShapes: inputShapes, outputShapes: shown, outputSlices: outputSlices,
+      checkpoint: checkpoint
+    ).dictionary()
   }
 
   public static func from(_ d: [String: Any]) throws -> ModelSpec {
