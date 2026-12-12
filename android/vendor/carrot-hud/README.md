@@ -9,7 +9,7 @@ draws, from the display snapshots the comma sends over the link
 | --- | --- |
 | `jniLibs/arm64-v8a/libcarrot_hud.so` | `crates/cluster-phone`: `RemoteHud` behind JNI for `io.zoompilot.jetlink.hud.ClusterNative` |
 | `jniLibs/arm64-v8a/libopenpilot-raylib.so` | raylib 6.0 with an EGL pbuffer platform (`rust/tools/android/raylib`); the renderer opens it by name |
-| `assets/cluster/openpilot/...` | the fonts, icons and 3D car the renderer reads under its root |
+| `assets/cluster/openpilot/...` | the fonts, icons and 3D cars (driving view, P/R screens) the renderer reads under its root |
 
 `SOURCE` names the openpilot-rust commit and NDK; `SHA256SUMS` the files.
 Rebuild with openpilot-rust's `rust/tools/android/carrot-hud/package.sh OUT`
