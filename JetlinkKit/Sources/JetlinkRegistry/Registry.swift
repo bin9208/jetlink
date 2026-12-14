@@ -679,6 +679,23 @@ public enum KnownModels {
       sha256: "a0e7e7fdc76825a40846c2aac616a190213c8fbe978384183713b68bdbb39f21", bytes: 809_965_023,
       name: "N16 VWP3D v2 (carrot)", shortName: "VWP3D-2",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=d5fec3f4fbb349d891827320035a3570&fid=d5fec3f4fbb349d891827320035a3570&open=normal&ep="),
+    // LS2 Nav v2 A0: the LS2 policy fine-tuned with the ch2 map taps and
+    // driver-takeover labels (LNA0), plus the camera-only NOO aux head trained
+    // on LS2's features. The best takeover and turn scores so far; it sways
+    // more below 35 km/h and cuts sharp curves more than NOO2, and missed the
+    // sim gates, so test only. MapCarHeading 2, NavModelCommand 0.
+    Known(
+      sha256: "27760d1f4b506c4003d8e9a3b802b5c7eb755762c723b09056dbf0f9ad4cc9f7", bytes: 793_583_033,
+      name: "LS2 Nav v2 A0 (carrot)", shortName: "LS2N-A0",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=4548806a63b5447f9674e6365772b5b2&fid=4548806a63b5447f9674e6365772b5b2&open=normal&ep="),
+    // T6w5: NOO2's T2be and the takeover-trained T6kae, weights averaged half
+    // and half, with NOO2's aux head. Keeps 62 % of T6kae's gain in takeover
+    // scenes for +4 to +8 % sway at 20-35 km/h in the sim. Missed the gates
+    // too. Same settings as NOO2.
+    Known(
+      sha256: "2cfe2d7873b56a2b7b53b594a9d14fe51afffccdedf6a63dc566c6a25c7f219a", bytes: 817_151_022,
+      name: "N16 KR T6w5 (carrot)", shortName: "N16-T6w5",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=a23dac96ecbe45f5b3a3d7dbb420dd3f&fid=a23dac96ecbe45f5b3a3d7dbb420dd3f&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
