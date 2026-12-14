@@ -45,6 +45,7 @@ import io.zoompilot.jetlink.device.DeviceHealth
 import io.zoompilot.jetlink.server.Stats
 import io.zoompilot.jetlink.ui.Format
 import io.zoompilot.jetlink.ui.JetlinkTheme
+import io.zoompilot.jetlink.ui.SIDEWAYS_MIN_WIDTH_DP
 import io.zoompilot.jetlink.ui.Thermal
 import io.zoompilot.jetlink.ui.Tone
 import io.zoompilot.jetlink.ui.components.CardSpacing
@@ -79,7 +80,8 @@ enum class CardLayout {
 fun StatusContent(state: StatusState, modifier: Modifier = Modifier, actions: StatusActions = StatusActions()) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val layout = when {
-            maxHeight < 480.dp && maxWidth > maxHeight -> CardLayout.Sideways
+            // Not a Flip's cover screen (wider than tall, but narrow): one column there.
+            maxHeight < 480.dp && maxWidth > maxHeight && maxWidth >= SIDEWAYS_MIN_WIDTH_DP.dp -> CardLayout.Sideways
             maxWidth >= 840.dp -> CardLayout.Columns
             else -> CardLayout.Column
         }
@@ -145,9 +147,10 @@ private fun Cards(state: StatusState, layout: CardLayout, actions: StatusActions
                     LatencyCard(serving, compact = true)
                     LinkTiles(serving)
                     MetricRow {
-            NooTile(state)
-            if (state.noo?.intent != null) IntentTile(state)
-        }
+                        if (state.noo?.intent == null) TemperatureTile(state)
+                        NooTile(state)
+                        if (state.noo?.intent != null) IntentTile(state)
+                    }
                 } else {
                     DeviceTiles(state)
                 }
@@ -209,14 +212,9 @@ private fun LinkTiles(recent: Stats) {
 private fun DeviceTiles(state: StatusState) {
     val colors = JetlinkTheme.colors
     val health = state.health
-    val thermal = DeviceText.thermal(health)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         MetricRow {
-            MetricTile(
-                "Temperature", thermal.icon, colors.orange, thermal.title, tile(),
-                note = DeviceText.temperatureNote(health),
-                noteColor = colors.tone(thermal.tone),
-            )
+            TemperatureTile(state)
             MetricTile(
                 "Battery", batteryIcon(health), colors.good, DeviceText.batteryValue(health), tile(),
                 unit = if (health.batteryLevel == null) null else "%",
@@ -240,6 +238,18 @@ private fun DeviceTiles(state: StatusState) {
         }
         MetricRow { NooTile(state) }
     }
+}
+
+/** How hot the phone is, in °C ([DeviceText.heat]); the note turns orange or red while it throttles. */
+@Composable
+private fun RowScope.TemperatureTile(state: StatusState) {
+    val colors = JetlinkTheme.colors
+    val thermal = DeviceText.thermal(state.health)
+    val heat = DeviceText.heat(state.health)
+    MetricTile(
+        heat.title, thermal.icon, colors.orange, heat.value, tile(),
+        unit = heat.unit, note = heat.note, noteColor = colors.tone(thermal.tone),
+    )
 }
 
 /** Whether the turns ahead come to the model from the route (NOO) or are left to ATC. */

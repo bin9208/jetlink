@@ -638,64 +638,35 @@ public enum KnownModels {
       sha256: "01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a", bytes: 814_591_107,
       name: "N16 Nav (carrot)", shortName: "N16",
       url: "https://upload.shind0.synology.me/models/comma4-big-nav-n16-96244b1f/big_driving_supercombo.onnx"),
-    // v5: retrained for comma's redrawn map (md MapCarHeading 2 +
-    // NavModelCommand 0 required, else the map input does not match). Kept as
-    // the baseline to compare v8 against.
-    Known(
-      sha256: "479ab23e959685058272f45bc2b87ff3b2314f92f712ef87a5a8fae2782456c5", bytes: 814_591_107,
-      name: "N16 KR v5 (carrot)", shortName: "N16-KR5",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=ec8b9abb6b5d427b9989c723c326d71e&fid=ec8b9abb6b5d427b9989c723c326d71e&open=normal&ep="),
-    // v8: v5 retrained so the wheel twitches less. The lane-centre targets
+    // v8: v5 (N16 retrained for comma's redrawn map, off the list since
+    // carrot.87) retrained so the wheel twitches less. The lane-centre targets
     // aimed 1.5 s ahead but no further than 30 m, about 1 s at highway speed,
     // which taught hard corrections; they now aim 1.75 s ahead up to 60 m, plus
     // closed-loop (DAgger) states from a video sim. Sim vs v5: wheel sway
     // -23 % highway, -15 % 35-60 km/h; lane centring and curves unchanged.
-    // Same map settings as v5.
+    // Needs the comma's MapCarHeading 2 and NavModelCommand 0 (its defaults),
+    // else the map input is not what it was trained on.
     Known(
       sha256: "82c9330e32bee3909aff9bd34461c51c2b2b4f5434ec06721b2b3b6332a4392e", bytes: 814_591_107,
       name: "N16 KR v8 (carrot)", shortName: "N16-KR8",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=457bbc977e3342c3bb6688927c638312&fid=457bbc977e3342c3bb6688927c638312&open=normal&ep="),
-    // NOO1: T1a with the NOO adapter and aux head.
-    Known(
-      sha256: "dd2c22d16046fd8bbb575c877b2eb8c4b3d3c57615f21aa451f63a07a21174dd", bytes: 817_529_850,
-      name: "N16 KR NOO1 (carrot)", shortName: "N16-NOO1",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=2db73a652f3c4379b24a2372ead627c0&fid=2db73a652f3c4379b24a2372ead627c0&open=normal&ep="),
-    // NOO2: T2be with camera-only aux1_nonv head (NavModelCommand 0).
-    Known(
-      sha256: "c6e29b3e1a30d9781c0e3ba88fb05e89c6d1376d61bc83fd0f6a9f991f6ab975", bytes: 817_151_022,
-      name: "N16 KR NOO2 (carrot)", shortName: "N16-NOO2",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=151cbdeb094b40b2b1931b92042cb6a9&fid=151cbdeb094b40b2b1931b92042cb6a9&open=normal&ep="),
-    // AG1: 100% self_ch2 + lane3, plan 15-col consistency fix, corner-cutting
-    // N16 turn drop, balanced L/R & capped low-speed turns, joint NooAdapter
-    // (linear_98 wiring: NavModelCommand 0 = pure AG1be, 2 = B-plan NOO), and
-    // verified camera-only aux1_nonv signal head (88% red precision at 0.9).
-    Known(
-      sha256: "1028d9d35c306ddff50c0a4c66a08edb98acf446b7d483c2a0995fbac12a3a40", bytes: 817_530_208,
-      name: "N16 KR AG1 (carrot)", shortName: "N16-AG1",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=60beae6857754d2bb11cf945f479e248&fid=60beae6857754d2bb11cf945f479e248&open=normal&ep="),
-    // VWP3D v2 safe: 3D voxel occupancy + 8x16 layer_norm_36 tap + kinematic
-    // B-spline planner (ep08, pipe_lead=0.12s, zero-FP Bayes thresholds 0.85/0.68).
-    Known(
-      sha256: "a0e7e7fdc76825a40846c2aac616a190213c8fbe978384183713b68bdbb39f21", bytes: 809_965_023,
-      name: "N16 VWP3D v2 (carrot)", shortName: "VWP3D-2",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=d5fec3f4fbb349d891827320035a3570&fid=d5fec3f4fbb349d891827320035a3570&open=normal&ep="),
-    // LS2 Nav v2 A0: the LS2 policy fine-tuned with the ch2 map taps and
-    // driver-takeover labels (LNA0), plus the camera-only NOO aux head trained
-    // on LS2's features. The best takeover and turn scores so far; it sways
-    // more below 35 km/h and cuts sharp curves more than NOO2, and missed the
-    // sim gates, so test only. MapCarHeading 2, NavModelCommand 0.
-    Known(
-      sha256: "27760d1f4b506c4003d8e9a3b802b5c7eb755762c723b09056dbf0f9ad4cc9f7", bytes: 793_583_033,
-      name: "LS2 Nav v2 A0 (carrot)", shortName: "LS2N-A0",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=4548806a63b5447f9674e6365772b5b2&fid=4548806a63b5447f9674e6365772b5b2&open=normal&ep="),
     // T6w5: NOO2's T2be and the takeover-trained T6kae, weights averaged half
     // and half, with NOO2's aux head. Keeps 62 % of T6kae's gain in takeover
-    // scenes for +4 to +8 % sway at 20-35 km/h in the sim. Missed the gates
-    // too. Same settings as NOO2.
+    // scenes for +4 to +8 % sway at 20-35 km/h in the sim. Missed the sim
+    // gates, so test only. Same settings as v8. Driven 2026-12-14.
     Known(
       sha256: "2cfe2d7873b56a2b7b53b594a9d14fe51afffccdedf6a63dc566c6a25c7f219a", bytes: 817_151_022,
       name: "N16 KR T6w5 (carrot)", shortName: "N16-T6w5",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=a23dac96ecbe45f5b3a3d7dbb420dd3f&fid=a23dac96ecbe45f5b3a3d7dbb420dd3f&open=normal&ep="),
+    // LS2 Nav v2 A0: the LS2 policy fine-tuned with the ch2 map taps and
+    // driver-takeover labels (LNA0), plus the camera-only NOO aux head trained
+    // on LS2's features. The best takeover and turn scores so far; it sways
+    // more below 35 km/h and cuts sharp curves more than NOO2, and missed the
+    // sim gates, so test only. Same settings as v8. Driven 2026-12-14.
+    Known(
+      sha256: "27760d1f4b506c4003d8e9a3b802b5c7eb755762c723b09056dbf0f9ad4cc9f7", bytes: 793_583_033,
+      name: "LS2 Nav v2 A0 (carrot)", shortName: "LS2N-A0",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=4548806a63b5447f9674e6365772b5b2&fid=4548806a63b5447f9674e6365772b5b2&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and

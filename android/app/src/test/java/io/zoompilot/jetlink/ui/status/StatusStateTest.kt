@@ -1,5 +1,6 @@
 package io.zoompilot.jetlink.ui.status
 
+import io.zoompilot.jetlink.device.ChipTemps
 import io.zoompilot.jetlink.device.DeviceHealth
 import io.zoompilot.jetlink.server.CatalogInfo
 import io.zoompilot.jetlink.server.Engine
@@ -123,11 +124,25 @@ class StatusStateTest {
     }
 
     @Test
+    fun temperatureIsDegreesWhateverThePhoneShows() {
+        val battery = DeviceHealth(batteryTemp = 34.2f)
+        val chip = battery.copy(chip = ChipTemps(cpu = 61f, gpu = 48f, npu = 54f), headroom = 0.6f)
+        assertEquals(DeviceText.Heat("Temperature", "61", "°C", "NPU 54° · 배터리 34°"), DeviceText.heat(chip))
+        assertEquals("배터리 34°", DeviceText.heat(chip.copy(chip = ChipTemps(cpu = 61f))).note)
+        assertEquals("발열 제한 중 · NPU 54°", DeviceText.heat(chip.copy(thermal = "serious")).note)
+        // the chip kept from apps: the degrees left before Android throttles hard
+        assertEquals(DeviceText.Heat("발열 여유", "12", "°C", "발열 제한까지 · 배터리 34°"), DeviceText.heat(battery.copy(headroom = 0.6f)))
+        assertEquals("30+", DeviceText.heat(battery.copy(headroom = 0f)).value)
+        assertEquals(DeviceText.Heat("발열 여유", "-3", "°C", "발열 제한 중 · 배터리 34°"), DeviceText.heat(battery.copy(headroom = 1.1f, thermal = "serious")))
+        // neither
+        assertEquals(DeviceText.Heat("Temperature", "34", "°C", "배터리"), DeviceText.heat(battery))
+        assertEquals(DeviceText.Heat("Temperature", "--", null, null), DeviceText.heat(DeviceHealth()))
+    }
+
+    @Test
     fun phoneTiles() {
         val health = DeviceHealth(thermal = "serious", batteryTemp = 41.6f, batteryLevel = 15, charging = false, availableMemory = 800_000_000)
         assertEquals("Hot", DeviceText.thermal(health).title)
-        assertEquals("Throttling", DeviceText.temperatureNote(health))
-        assertEquals("Battery 34 °C", DeviceText.temperatureNote(DeviceHealth(batteryTemp = 34.2f)))
         assertEquals("15", DeviceText.batteryValue(health))
         assertEquals("Not Charging", DeviceText.powerText(health))
         assertEquals(Tone.Bad, DeviceText.batteryTone(health))

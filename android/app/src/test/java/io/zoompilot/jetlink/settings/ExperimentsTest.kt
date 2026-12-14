@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Which NPU experiments each app offers, and the main app's default on an 8 Elite (carrot.54). */
+/** Which NPU experiments each app offers, and the default on an 8 Elite (the main app carrot.54, the test app carrot.87). */
 class ExperimentsTest {
     @Test
     fun theMainAppOffersTheHot192GuardOnAnEightEliteAlone() {
@@ -23,10 +23,14 @@ class ExperimentsTest {
     }
 
     @Test
-    fun theMainAppTurnsTheGuardOnOnceOnAnEightElite() {
-        assertEquals(setOf(MAIN_APP_EXPERIMENT), Settings.migratedExperiments(null, stable = true, hexagon = 79))
-        assertEquals(setOf("x", MAIN_APP_EXPERIMENT), Settings.migratedExperiments(setOf("x"), stable = true, hexagon = 79))
-        assertNull(Settings.migratedExperiments(null, stable = true, hexagon = 73))
-        assertNull(Settings.migratedExperiments(null, stable = false, hexagon = 79))
+    fun eachAppTurnsTheGuardOnOnceOnAnEightElite() {
+        assertEquals(setOf(MAIN_APP_EXPERIMENT), Settings.migratedExperiments(null, from = 1, stable = true, hexagon = 79))
+        assertEquals(setOf("x", MAIN_APP_EXPERIMENT), Settings.migratedExperiments(setOf("x"), from = 2, stable = true, hexagon = 79))
+        // the main app had its turn in carrot.54: off since then is the owner's choice
+        assertNull(Settings.migratedExperiments(emptySet(), from = 3, stable = true, hexagon = 79))
+        assertEquals(setOf(MAIN_APP_EXPERIMENT), Settings.migratedExperiments(emptySet(), from = 3, stable = false, hexagon = 79))
+        assertNull(Settings.migratedExperiments(null, from = 1, stable = true, hexagon = 73))
+        assertNull(Settings.migratedExperiments(null, from = 1, stable = false, hexagon = 73))
+        assertNull(Settings.migratedExperiments(null, from = 1, stable = false, hexagon = null))
     }
 }

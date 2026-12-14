@@ -1,5 +1,6 @@
 package io.zoompilot.jetlink.ui
 
+import io.zoompilot.jetlink.device.ChipTemps
 import io.zoompilot.jetlink.device.DeviceHealth
 import io.zoompilot.jetlink.server.Artifact
 import io.zoompilot.jetlink.server.BenchReport
@@ -142,6 +143,7 @@ object PreviewData {
 
     val health = DeviceHealth(
         thermal = "fair",
+        chip = ChipTemps(cpu = 61f, gpu = 48f, npu = 54f),
         headroom = 0.6f,
         batteryTemp = 34.2f,
         batteryLevel = 82,

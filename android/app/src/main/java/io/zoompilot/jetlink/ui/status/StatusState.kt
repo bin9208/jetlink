@@ -161,9 +161,37 @@ data class StatusState(
 object DeviceText {
     fun thermal(health: DeviceHealth): Thermal = Thermal.of(health.thermal)
 
-    /** "Throttling" when the heat costs frames, else the battery's temperature. */
-    fun temperatureNote(health: DeviceHealth): String? =
-        thermal(health).note ?: health.batteryTemp?.let { "Battery ${Math.round(it)} °C" }
+    /** The Temperature tile: what is measured, in °C, never a word for it alone. */
+    data class Heat(val title: String, val value: String, val unit: String?, val note: String?)
+
+    /**
+     * The chip's hottest sensor where the phone lets an app read it, with the
+     * NPU's and the battery's under it. Where it does not, how many °C the
+     * phone's surface has left before Android throttles hard (its headroom is
+     * 30 °C wide), and failing that the battery's.
+     */
+    fun heat(health: DeviceHealth): Heat {
+        val throttling = if (thermal(health).note != null) "발열 제한 중" else null
+        val battery = health.batteryTemp?.let { "배터리 ${Math.round(it)}°" }
+        // Two parts at most: a phone's tile is no wider.
+        fun note(vararg parts: String?) = (listOf(throttling) + parts).filterNotNull().take(2).joinToString(" · ").ifEmpty { null }
+        val hottest = health.chip?.hottest
+        val headroom = health.headroom
+        return when {
+            hottest != null ->
+                Heat("Temperature", "${Math.round(hottest)}", "°C", note(health.chip.npu?.let { "NPU ${Math.round(it)}°" }, battery))
+            headroom != null -> {
+                val left = Math.round((1 - headroom) * HEADROOM_DEGREES)
+                // the headroom stops at 0: cooler than that reads the same
+                Heat("발열 여유", if (headroom <= 0f) "$left+" else "$left", "°C", note("발열 제한까지".takeIf { throttling == null }, battery))
+            }
+            health.batteryTemp != null -> Heat("Temperature", "${Math.round(health.batteryTemp)}", "°C", note("배터리"))
+            else -> Heat("Temperature", "--", null, note())
+        }
+    }
+
+    /** Android's headroom from 0 to 1, in °C (AOSP ThermalManagerService.normalizeTemperature). */
+    private const val HEADROOM_DEGREES = 30
 
     /** "82", the unit set beside it; "--" when unknown. */
     fun batteryValue(health: DeviceHealth): String = health.batteryLevel?.toString() ?: "--"

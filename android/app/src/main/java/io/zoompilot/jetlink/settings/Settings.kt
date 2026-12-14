@@ -179,7 +179,7 @@ val NPU_EXPERIMENTS = listOf<Triple<String, String, String>>(
     Triple(
         "norm-guard-hot-192", "N16 norm 가드 192 (넘치는 norm 18개만)",
         "실제 도로에서 fp16을 넘는 N16 norm 18개의 큰 행만 192로 줄여 커브 편향을 줄입니다. " +
-            "8 Elite 정식 앱 기본값. N16에만 적용됩니다.",
+            "8 Elite 기본값. N16 계열(N16 Nav, KR v8, T6w5)용이며, 끄면 차가 한쪽으로 치우칠 수 있습니다.",
     ),
     Triple(
         "norm-guard-hot-240", "가드 240 (넘치는 norm 18개만)",
@@ -209,7 +209,9 @@ const val NORM_GUARD_HEXAGON = 79
  * The main app's one experiment (carrot.54): N16's guard on its 18 hot norms
  * at 192, on a Fold 7 over road frames 0.75 m to 0.35 m from the CPU at the
  * plan's end for about 1 ms, and driven there with less lean in curves. On by
- * default on an 8 Elite ([migratedExperiments]); the switch turns it off.
+ * default on an 8 Elite ([migratedExperiments]), in the test app too since
+ * carrot.87: an EV6 ran N16 KR v8 there without it and drifted over the lane
+ * line until it was turned on. The switch turns it off.
  */
 const val MAIN_APP_EXPERIMENT = "norm-guard-hot-192"
 
@@ -280,8 +282,11 @@ class Settings(context: Context) {
         private const val HUD_ROTATE_180 = "hudRotate180"
         private const val HUD_MIRROR = "hudMirror"
 
-        /** Settings from before Automatic are version 1; from before the main app's N16 guard (carrot.54), 2. */
-        private const val CURRENT = 3
+        /**
+         * Settings from before Automatic are version 1; from before the main
+         * app's N16 guard (carrot.54), 2; from before the test app's (carrot.87), 3.
+         */
+        private const val CURRENT = 4
 
         /** Brings settings stored by an older app up to [CURRENT], once. */
         private fun migrate(prefs: SharedPreferences) {
@@ -290,18 +295,19 @@ class Settings(context: Context) {
             val edit = prefs.edit().putInt(VERSION, CURRENT)
             if (from < 2) migratedProcessor(prefs.getString(PROCESSOR, null))?.let { edit.putString(PROCESSOR, it) }
             migratedExperiments(
-                prefs.getStringSet(EXPERIMENTS, null), io.zoompilot.jetlink.BuildConfig.CHANNEL == "stable", Chip.hexagon,
+                prefs.getStringSet(EXPERIMENTS, null), from, io.zoompilot.jetlink.BuildConfig.CHANNEL == "stable", Chip.hexagon,
             )?.let { edit.putStringSet(EXPERIMENTS, it) }
             edit.apply()
         }
 
         /**
-         * carrot.54: the main app on an 8 Elite turns [MAIN_APP_EXPERIMENT] on,
-         * once, beside what is stored; turned off later it stays off. Null
-         * leaves what is stored (the test app, any other chip).
+         * An 8 Elite turns [MAIN_APP_EXPERIMENT] on, once, beside what is
+         * stored: the main app in carrot.54 (version 3), the test app in
+         * carrot.87 (4). Turned off later it stays off. Null leaves what is
+         * stored (any other chip, an app that had its turn).
          */
-        fun migratedExperiments(stored: Set<String>?, stable: Boolean, hexagon: Int?): Set<String>? =
-            if (stable && hexagon == NORM_GUARD_HEXAGON) (stored ?: emptySet()) + MAIN_APP_EXPERIMENT else null
+        fun migratedExperiments(stored: Set<String>?, from: Int, stable: Boolean, hexagon: Int?): Set<String>? =
+            if (from < (if (stable) 3 else 4) && hexagon == NORM_GUARD_HEXAGON) (stored ?: emptySet()) + MAIN_APP_EXPERIMENT else null
 
         /**
          * A processor stored before Automatic existed: `gpu` was the default

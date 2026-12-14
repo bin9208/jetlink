@@ -23,7 +23,13 @@ val jetlinkVersionCode: Int =
         .let { (it.getOrElse(0) { 0 } * 10000) + (it.getOrElse(1) { 0 } * 100) + it.getOrElse(2) { 0 } }
 
 /** Jetlink Carrot's build of this upstream version (bin9208/jetlink releases). */
-val carrotBuild = 86
+val carrotBuild = 87
+
+/**
+ * `-Pflip` names the test app "Jetlink Carrot Flip Test", for Galaxy Z Flip
+ * testers. The code is the same: the cover-screen layout goes by the screen.
+ */
+val flip: Boolean = providers.gradleProperty("flip").isPresent
 
 android {
     namespace = "io.zoompilot.jetlink"
@@ -115,6 +121,7 @@ android {
             jniLibs.srcDir(rootDir.resolve("vendor/carrot-hud/jniLibs"))
             assets.srcDir(rootDir.resolve("vendor/carrot-hud/assets"))
         }
+        if (flip) getByName("beta") { res.setSrcDirs(listOf("src/betaFlip/res")) }
     }
 
     compileOptions {

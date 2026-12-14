@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import io.zoompilot.jetlink.BuildConfig
+import io.zoompilot.jetlink.device.ThermalZones
 import io.zoompilot.jetlink.settings.Chip
 import io.zoompilot.jetlink.settings.Processor
 import java.io.File
@@ -36,6 +37,9 @@ object LogBundle {
         appendLine("npu: qualcomm=${Chip.isQualcomm} hexagon=${Chip.hexagon} tensor=${Chip.hasTensorNpu} mediatek=${Chip.hasMediaTekNpu}")
         appendLine("processor: ${processor.title} (${processor.device}), runs ${processor.resolved().title} (${processor.resolved().device})")
         appendLine("fingerprint: ${Build.FINGERPRINT}")
+        val zones = ThermalZones()
+        val temps = zones.read()?.rounded()
+        appendLine("chip temperatures: ${temps?.let { "cpu ${it.cpu} gpu ${it.gpu} npu ${it.npu}; " } ?: ""}${zones.summary}")
     }
 
     /** This process's lines of Android's log, newest last; empty when it cannot be read. */

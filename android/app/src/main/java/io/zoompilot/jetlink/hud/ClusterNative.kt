@@ -25,6 +25,9 @@ object ClusterNative {
     /** One HUD snapshot (the comma's 0x4000 payload); false on a bad one. */
     @JvmStatic external fun nativeFeed(handle: Long, snapshot: ByteArray, length: Int): Boolean
 
+    /** Navigation media pieces ([Native.hudNavi]'s bytes); the number taken, or -1 ([nativeError]). */
+    @JvmStatic external fun nativeNavi(handle: Long, pieces: ByteArray, length: Int): Int
+
     /** Draws a frame as RGBA into [frame] (direct, width*height*4 bytes). */
     @JvmStatic external fun nativeRender(handle: Long, utcOffsetSeconds: Int, frame: ByteBuffer): Boolean
 

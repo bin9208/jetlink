@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import io.zoompilot.jetlink.server.Native
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +25,9 @@ import kotlin.math.roundToInt
 data class DeviceHealth(
     /** "nominal", "fair", "serious" or "critical", as the benchmark names them. */
     val thermal: String = "nominal",
-    /** Android's thermal headroom: 1.0 is where it starts throttling. Null when unknown. */
+    /** The chip's temperatures, whole °C. Null where the phone keeps them from apps ([ThermalZones]). */
+    val chip: ChipTemps? = null,
+    /** Android's thermal headroom now: 1.0 is where it throttles hard (severe), 0 is 30 °C under that. Null when unknown. */
     val headroom: Float? = null,
     /** The battery's temperature, °C. */
     val batteryTemp: Float? = null,
@@ -46,6 +49,10 @@ data class DeviceHealth(
 class DeviceMonitor(context: Context, scope: CoroutineScope) {
     private val power = context.getSystemService(PowerManager::class.java)
     private val activity = context.getSystemService(ActivityManager::class.java)
+
+    private val zones = ThermalZones()
+    private var zonesLogged = false
+    private var headroom: Float? = null
 
     @Volatile private var battery: Intent? = null
 
@@ -79,11 +86,17 @@ class DeviceMonitor(context: Context, scope: CoroutineScope) {
         }
         val plugged = (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
-        // The headroom forecast is rate limited to about once a second.
-        val headroom = power.getThermalHeadroom(10).takeUnless { it.isNaN() }
+        // Rate limited to about once a second, NaN when asked sooner: the last one stands then.
+        power.getThermalHeadroom(0).takeUnless { it.isNaN() }?.let { headroom = it }
+        val chip = zones.read()
+        if (!zonesLogged) {
+            zonesLogged = true
+            Log.i(TAG, "chip temperatures: ${zones.summary}; thermal headroom ${headroom ?: "unknown"}")
+        }
         // Rounded to what the tiles show, so a reading that moves by bytes is not a new state.
         return DeviceHealth(
             thermal = thermalLabel(power.currentThermalStatus),
+            chip = chip?.rounded(),
             headroom = headroom?.let { (it * 100).roundToInt() / 100f },
             batteryTemp = if (tenths != Int.MIN_VALUE) tenths / 10f else null,
             batteryLevel = level,
@@ -95,6 +108,7 @@ class DeviceMonitor(context: Context, scope: CoroutineScope) {
     }
 
     companion object {
+        private const val TAG = "jetlink"
         private const val MEMORY_STEP = 100_000_000L
 
         /** PowerManager's thermal status in the benchmark's four words. */
