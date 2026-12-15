@@ -83,6 +83,27 @@ import Testing
     }
   }
 
+  @Test func acceptsCompactU8InputOnWorkerThread() throws {
+    try serve { _, client in
+      try client.sendJSON(.helloReq, ["client": ["name": "test", "nonce": "1"]])
+      let hello = try client.recv(.helloResp).json
+      #expect(hello["carrot_aux_v2"] as? Bool == true)
+      _ = try Self.ready(client)
+
+      let raw = Data((0..<48).map { UInt8(($0 * 5) & 0xff) })
+      let expected = raw.map { Float($0) / 255.0 + 1.0 }
+      try client.send(
+        .auxReq,
+        Self.payload(["id": 9, "sha256": Self.sha, "outputs": ["output1"], "input": "u8"], raw)
+      )
+      let (json, blob) = try Self.decode(client.recv(.auxResp))
+      #expect(json["ok"] as? Bool == true)
+      #expect(json["id"] as? Int == 9)
+      let values = blob.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+      #expect(values == expected)
+    }
+  }
+
   @Test func refusesAWrongInputAndAnUnknownModel() throws {
     try serve { _, client in
       try client.sendJSON(.helloReq, ["client": ["name": "test", "nonce": "1"]])

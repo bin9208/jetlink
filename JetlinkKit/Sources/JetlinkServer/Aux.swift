@@ -118,6 +118,8 @@ final class AuxHub: @unchecked Sendable {
   static let slowFrameUs: UInt32 = 44_000
   /// Upload pieces past this are refused (a model is ~10 MB).
   static let maxModelBytes: Int64 = 64 << 20
+  /// Lookup table for `uint8 -> Float(byte) / 255.0` (bit-identical to division).
+  private static let u8ToFloat: [Float] = (0..<256).map { Float($0) / 255.0 }
 
   private let backend: any AuxBackend
   private let directory: URL
@@ -348,25 +350,32 @@ final class AuxHub: @unchecked Sendable {
     }
     queued += 1
     lock.unlock()
-    // uint8 from the comma, value / 255 as its CPU path computes it in
-    // float32: the same floats, a quarter of the bytes over the cable.
-    let copy: Data
-    if inputU8 {
-      var floats = Data(count: input.count * 4)
-      floats.withUnsafeMutableBytes { out in
-        let dst = out.bindMemory(to: Float.self)
-        for i in 0..<input.count { dst[i] = Float(input[i]) / 255.0 }
-      }
-      copy = floats
-    } else {
-      copy = Data(input)
-    }
+    // Keep the driving receive loop off the 1.5M-float expansion: copy the
+    // compact bytes now and expand on the auxiliary worker thread.
+    let raw = Data(input)
     let received = DispatchTime.now().uptimeNanoseconds
     worker.async { [self] in
       lock.lock()
       queued -= 1
       lock.unlock()
       let started = DispatchTime.now().uptimeNanoseconds
+      let copy: Data
+      if inputU8 {
+        var floats = Data(count: raw.count * 4)
+        let table = AuxHub.u8ToFloat
+        raw.withUnsafeBytes { srcBuf in
+          floats.withUnsafeMutableBytes { out in
+            let src = srcBuf.bindMemory(to: UInt8.self)
+            let dst = out.bindMemory(to: Float.self)
+            table.withUnsafeBufferPointer { lut in
+              for i in 0..<src.count { dst[i] = lut[Int(src[i])] }
+            }
+          }
+        }
+        copy = floats
+      } else {
+        copy = raw
+      }
       do {
         let results = try copy.withUnsafeBytes { try engine.run(input: $0, outputs: outputs) }
         let done = DispatchTime.now().uptimeNanoseconds
