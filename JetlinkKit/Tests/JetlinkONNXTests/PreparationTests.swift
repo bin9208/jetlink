@@ -362,6 +362,27 @@ import Testing
     }
   }
 
+  /// A declared graph input that no node reads (e.g. `navigation` on a
+  /// map-only model with NavModelCommand 0) stays on the last chunk so the
+  /// chunked engine matches the model spec.
+  @Test func chunksKeepUnusedDeclaredInputs() throws {
+    let bytes = try Data(contentsOf: Fixtures.url("stateful.onnx"))
+    try bytes.withUnsafeBytes { buf in
+      let src = Source(bytes: buf)
+      var (model, g) = try Decode.preparable(src)
+      g.inputs.append(ValueInfo.tensor("navigation", Int32(DataType.float), [1, 47]))
+      model.graph = g
+      let chunks = try Split.chunks(model, count: 2)
+      try #require(chunks.count == 2)
+      let firstInputs = chunks[0].graph!.inputs.map(\.key)
+      let lastInputs = chunks[1].graph!.inputs
+      #expect(!firstInputs.contains("navigation"))
+      let nav = try #require(lastInputs.first { $0.key == "navigation" })
+      #expect(nav.shape?.dims.map(\.value) == [1, 47])
+      #expect(Set(chunks.flatMap { $0.graph!.inputs.map(\.key) }).isSuperset(of: g.inputs.map(\.key)))
+    }
+  }
+
   /// A forecast merged onto the driving model (`n16_noo2_intent*`) is cut off
   /// it: the driving model keeps its nodes, states and cast of its outputs,
   /// and what crosses has a type.

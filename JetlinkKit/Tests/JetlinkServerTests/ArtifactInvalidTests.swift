@@ -60,4 +60,21 @@ struct ArtifactInvalidTests {
     #expect(!cache.entry(request).exists)
     #expect(host.request(request, session: nil)["state"] as? String == "need_upload")
   }
+
+  @Test("A cached artifact missing a spec-declared input is discarded and rebuilt once")
+  func rebuildsWhenCachedEngineMissesSpecInput() throws {
+    let golden = try Golden("tiny_stateful")
+    let tmp = try TemporaryDirectory()
+    let backend = FlakyBackend()
+    let (cache, request) = try cached(golden, in: tmp, backend: backend)
+
+    backend.hideInputsOnce(["desire"])
+    let host = EngineHost(cache: cache)
+    defer { host.close() }
+    _ = host.request(request, session: nil)
+    #expect(host.settles())
+    #expect(host.snapshot().state == .ready)
+    #expect(backend.counts == (builds: 1, loads: 2))
+    #expect(cache.entry(request).exists)
+  }
 }

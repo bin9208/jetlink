@@ -418,7 +418,16 @@ public final class EngineHost: @unchecked Sendable {
       progress("load", 0, "deserializing engine", force: true)
       do {
         engine = try backend.load(artifact: entry.path, report: progressFn)
+        if job.loadOnly {
+          do {
+            try checkShapes(engine!, spec: ready)
+          } catch {
+            throw ArtifactInvalid(String(describing: error))
+          }
+        }
       } catch let invalid as ArtifactInvalid {
+        engine?.close()
+        engine = nil
         // Wrong on disk, not wrong here, whichever backend says so. Replace it
         // once from the ONNX when that is on disk, else let the client upload
         // again. A preload names no size; a client's request does, and the

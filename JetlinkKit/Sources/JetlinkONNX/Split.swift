@@ -68,7 +68,9 @@ public enum Split {
     var models: [Model] = []
     var start = 0
     var previous: String?
-    for (end, tensor) in cuts.map({ ($0.index, $0.tensor) }) + [(g.nodes.count - 1, nil as String?)] {
+    var anyReached = Set<String>()
+    let spans = cuts.map { ($0.index, Optional($0.tensor)) } + [(g.nodes.count - 1, nil)]
+    for (idx, (end, tensor)) in spans.enumerated() {
       let made = graphOutputs.filter { producedAt[$0].map { (start...end).contains($0) } ?? false }
       let outputs = (tensor.map { [$0] } ?? []) + made
       // The graph inputs the chunk's outputs reach back to, past the cut
@@ -86,7 +88,14 @@ public enum Split {
           stack.append(contentsOf: g.nodes[k].inputs.filter { !$0.isEmpty })
         }
       }
-      let inputs = (previous.map { [$0] } ?? []) + graphInputs.filter(reached.contains)
+      anyReached.formUnion(reached)
+      // Preserve graph inputs no chunk reached (e.g. a declared `navigation`
+      // input unused by a map-only model) on the last chunk so the chunked
+      // engine still exposes every input the model spec declares.
+      let keepUnused = idx == spans.count - 1
+      let inputs =
+        (previous.map { [$0] } ?? [])
+        + graphInputs.filter { reached.contains($0) || (keepUnused && !anyReached.contains($0)) }
       models.append(try extractor.extract(inputs: inputs, outputs: outputs))
       previous = tensor
       start = end + 1

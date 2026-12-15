@@ -53,6 +53,7 @@ final class FlakyBackend: EngineBackend, @unchecked Sendable {
   private var runFailure: (any Error)?
   private var loadFailure: (any Error)?
   private var loadFailures = 0
+  private var hiddenInputsOnce: Set<String> = []
   private var built = 0
   private var loaded = 0
   private let fields: [String: String]
@@ -86,6 +87,15 @@ final class FlakyBackend: EngineBackend, @unchecked Sendable {
     }
   }
 
+  /// The next load returns an engine missing `names`, and the counts start again.
+  func hideInputsOnce(_ names: Set<String>) {
+    lock.withLock {
+      hiddenInputsOnce = names
+      built = 0
+      loaded = 0
+    }
+  }
+
   var counts: (builds: Int, loads: Int) { lock.withLock { (built, loaded) } }
 
   func deriveSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec {
@@ -98,14 +108,16 @@ final class FlakyBackend: EngineBackend, @unchecked Sendable {
   }
 
   func load(artifact: URL, report: @escaping ProgressFn) throws -> any Engine {
-    let failure = lock.withLock { () -> (any Error)? in
+    let (failure, hidden) = lock.withLock { () -> ((any Error)?, Set<String>) in
       loaded += 1
-      guard let loadFailure, loadFailures > 0 else { return nil }
+      let hidden = hiddenInputsOnce
+      hiddenInputsOnce = []
+      guard let loadFailure, loadFailures > 0 else { return (nil, hidden) }
       loadFailures -= 1
-      return loadFailure
+      return (loadFailure, hidden)
     }
     if let failure { throw failure }
-    return FailingEngine(try inner.load(artifact: artifact, report: report), coolsWhenIdle: coolsWhenIdle) { [weak self] in
+    return FailingEngine(try inner.load(artifact: artifact, report: report), coolsWhenIdle: coolsWhenIdle, hiddenInputs: hidden) { [weak self] in
       self?.lock.withLock { self?.runFailure }
     }
   }
@@ -115,17 +127,21 @@ final class FlakyBackend: EngineBackend, @unchecked Sendable {
 final class FailingEngine: Engine {
   let inner: any Engine
   let coolsWhenIdle: Bool
+  let hiddenInputs: Set<String>
   let failure: () -> (any Error)?
   /// Warm runs between sessions so far, counted under the host's lock.
   private(set) var idleRuns = 0
 
-  init(_ inner: any Engine, coolsWhenIdle: Bool = false, failure: @escaping () -> (any Error)?) {
+  init(_ inner: any Engine, coolsWhenIdle: Bool = false, hiddenInputs: Set<String> = [], failure: @escaping () -> (any Error)?) {
     self.inner = inner
     self.coolsWhenIdle = coolsWhenIdle
+    self.hiddenInputs = hiddenInputs
     self.failure = failure
   }
 
-  var inputs: [String: TensorSpec] { inner.inputs }
+  var inputs: [String: TensorSpec] {
+    hiddenInputs.isEmpty ? inner.inputs : inner.inputs.filter { !hiddenInputs.contains($0.key) }
+  }
   var outputs: [String: TensorSpec] { inner.outputs }
   var lastGpuUs: UInt32 { inner.lastGpuUs }
   func hostInput(_ name: String) -> UnsafeMutableRawPointer? { inner.hostInput(name) }
