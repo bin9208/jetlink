@@ -79,6 +79,7 @@ class ThermalZones(private val root: File = File("/sys/class/thermal")) {
         /** How much of a new reading shows at once: a core's sensor jumps 10 °C in a second. */
         private const val WEIGHT = 0.4f
 
+        private val NOT_SENSOR = Regex("(^|[^a-z])(trip|limit|limits|thresh|crit|bcl|alarm|mitig)")
         private val NPU = Regex("(^|[^a-z])(npu|nsp|cdsp|tpu|apu|mdla|q6-hvx|compute-hvx)|^mtkts(vpu|mdla|apu)")
         private val GPU = Regex("(^|[^a-z])gpu|^mtktsgpu|^g3d$")
         private val CPU = Regex("(^|[^a-z])cpu|^mtktscpu|^(big|mid|little)$")
@@ -86,6 +87,7 @@ class ThermalZones(private val root: File = File("/sys/class/thermal")) {
         /** The part a zone's type names, as Qualcomm, MediaTek, Samsung and Google spell them; null for the rest. */
         fun part(type: String): Part? {
             val name = type.lowercase()
+            if (NOT_SENSOR.containsMatchIn(name)) return null
             return when {
                 NPU.containsMatchIn(name) -> Part.Npu
                 GPU.containsMatchIn(name) -> Part.Gpu

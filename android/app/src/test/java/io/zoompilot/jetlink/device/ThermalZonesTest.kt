@@ -28,8 +28,12 @@ class ThermalZonesTest {
         for (name in listOf("nsphvx-0", "nsphmx-1", "nspss-0", "npu-usr", "NPU", "TPU", "apu", "mtktsvpu", "q6-hvx-usr")) {
             assertEquals(name, Part.Npu, ThermalZones.part(name))
         }
-        // "soc" is the battery's charge on a Snapdragon, not a temperature
-        for (name in listOf("battery", "soc", "input-therm", "xo-therm", "pm8550_tz", "mdmss-0", "ddr", "camera-0")) {
+        // "soc" is the battery's charge on a Snapdragon, not a temperature;
+        // "*-hw-trip-*" on SM8850/SM8850P reports a fixed 105 °C hardware trip threshold.
+        for (name in listOf(
+            "battery", "soc", "input-therm", "xo-therm", "pm8550_tz", "mdmss-0", "ddr", "camera-0",
+            "cpu-hw-trip-0", "cpu-hw-trip-1", "gpu-hw-trip-0", "cpu-0-crit", "limits-cpu-0",
+        )) {
             assertNull(name, ThermalZones.part(name))
         }
     }
