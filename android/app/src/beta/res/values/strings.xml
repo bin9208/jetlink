@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The test app, installed beside the main one. -->
+    <!-- The test app, installed beside the main one; one build for every phone,
+         a Galaxy Z Flip's cover screen included. -->
     <string name="app_name">Jetlink Carrot Test</string>
 </resources>

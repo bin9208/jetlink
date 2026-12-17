@@ -179,7 +179,7 @@ val NPU_EXPERIMENTS = listOf<Triple<String, String, String>>(
     Triple(
         "norm-guard-hot-192", "N16 norm 가드 192 (넘치는 norm 18개만)",
         "실제 도로에서 fp16을 넘는 N16 norm 18개의 큰 행만 192로 줄여 커브 편향을 줄입니다. " +
-            "8 Elite 기본값. N16 계열(N16 Nav, KR v8, T6w5)용이며, 끄면 차가 한쪽으로 치우칠 수 있습니다.",
+            "8 Elite 기본값. N16 계열(N16 Nav, KR v8, T6w5, xC25)용이며, 끄면 차가 한쪽으로 치우칠 수 있습니다.",
     ),
     Triple(
         "norm-guard-hot-240", "가드 240 (넘치는 norm 18개만)",
