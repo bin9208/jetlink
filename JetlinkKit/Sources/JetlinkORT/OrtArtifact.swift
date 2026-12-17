@@ -40,10 +40,14 @@ enum OrtArtifact {
 
   /// What is wrong with an NPU artifact of a driving model with a forecast
   /// merged onto it, compiled in one piece up to carrot.83 (`Split.merged`),
-  /// or nil. The preparation's version stays: other models need no rebuild.
+  /// or one with a copied branch, up to carrot.91; or nil. The preparation's
+  /// version stays: other models need no rebuild.
   static func staleMerge(layout: CoreMLPreparation.Layout, sessions: Int, meta: [String: Any]) -> String? {
-    guard layout == .hexagonWhole, sessions == 1,
-      let inputs = (meta["spec"] as? [String: Any])?["input_shapes"] as? [String: Any],
+    guard layout == .hexagonWhole, sessions == 1, let spec = meta["spec"] as? [String: Any] else { return nil }
+    if let sha256 = spec["sha256"] as? String, Split.copiedModels.contains(String(sha256.prefix(16))) {
+      return "this model's copied branch was compiled in one piece with it"
+    }
+    guard let inputs = spec["input_shapes"] as? [String: Any],
       inputs.keys.contains(where: { $0.hasPrefix(Split.mergedStatePrefix) })
     else { return nil }
     return "the forecast merged onto this model was compiled in one piece with it"

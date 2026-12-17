@@ -658,17 +658,6 @@ public enum KnownModels {
       sha256: "2cfe2d7873b56a2b7b53b594a9d14fe51afffccdedf6a63dc566c6a25c7f219a", bytes: 817_151_022,
       name: "N16 KR T6w5 (carrot)", shortName: "N16-T6w5",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=a23dac96ecbe45f5b3a3d7dbb420dd3f&fid=a23dac96ecbe45f5b3a3d7dbb420dd3f&open=normal&ep="),
-    // xC25: T6w5 with a second copy of its last residual branch, retrained in
-    // the sim to finish low-speed turns (R2c), mixed into the steering output
-    // only where the road bends (1/m 0.015 to 0.03) and below 25 to 30 km/h;
-    // everywhere else it steers as T6w5 does. Sim turns that needed a reset
-    // 1.47 -> 0.59 a turn; lane centring and curves as T6w5. It passed the sim
-    // gates; at 15-25 km/h it may steer a little less than a driver mid-turn.
-    // Same settings as v8. Not driven yet (2026-12-17).
-    Known(
-      sha256: "d4111c9dccfb5f718ab4e6d3ad0d5f6b1c4255feba2a2f536b76a5ad8664c02e", bytes: 843_445_490,
-      name: "N16 KR xC25 (carrot)", shortName: "N16-xC25",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=ce4d2cbadb824e4e8dde77e7b7294d47&fid=ce4d2cbadb824e4e8dde77e7b7294d47&open=normal&ep="),
     // LS2 Nav v2 A0: the LS2 policy fine-tuned with the ch2 map taps and
     // driver-takeover labels (LNA0), plus the camera-only NOO aux head trained
     // on LS2's features. The best takeover and turn scores so far; it sways
@@ -678,6 +667,16 @@ public enum KnownModels {
       sha256: "27760d1f4b506c4003d8e9a3b802b5c7eb755762c723b09056dbf0f9ad4cc9f7", bytes: 793_583_033,
       name: "LS2 Nav v2 A0 (carrot)", shortName: "LS2N-A0",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=4548806a63b5447f9674e6365772b5b2&fid=4548806a63b5447f9674e6365772b5b2&open=normal&ep="),
+    // xC25: T6w5 with a second copy of its last residual branch, retrained in
+    // the sim to finish low-speed turns (R2c), mixed into the steering output
+    // only where the road bends (1/m 0.015 to 0.03) and below 25 to 30 km/h.
+    // It passed the sim gates, but the first drive (2026-12-17, 8 Gen 2)
+    // turned late and too little and nearly met a median post, so it is last
+    // and its name says so: not for driving, only for finding out why.
+    Known(
+      sha256: "d4111c9dccfb5f718ab4e6d3ad0d5f6b1c4255feba2a2f536b76a5ad8664c02e", bytes: 843_445_490,
+      name: "N16 KR xC25 (주행 금지·회전 부족)", shortName: "N16-xC25",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=ce4d2cbadb824e4e8dde77e7b7294d47&fid=ce4d2cbadb824e4e8dde77e7b7294d47&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and

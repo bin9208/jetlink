@@ -427,6 +427,53 @@ import Testing
     #expect(try Split.merged(model) == nil)
   }
 
+  /// A model with a copied branch and a gate (N16 KR xC25) is cut before the
+  /// copy: the driving model keeps its own branch, a norm's prescaled input
+  /// both read crosses with the type of what it scales, the queue's tail is
+  /// made again in the second part rather than handed over, what the map makes
+  /// is not, and an input nothing reads is kept.
+  @Test func copiedBranchIsAPartOfItsOwn() throws {
+    var b = OnnxGraphBuilder()
+    b.input("new_img", DataType.float16, [1, 4])
+    b.input("nav_map", DataType.float16, [1, 4])
+    b.input("navigation", DataType.float16, [1, 2])
+    b.input("state_feat_q", DataType.float16, [3, 4])
+    b.int64("zero", [0])
+    b.int64("one", [1])
+    b.int64("three", [3])
+    b.node("Slice", ["state_feat_q", "one", "three", "zero"], ["tail"])
+    b.node("ReduceSum", ["tail", "zero"], ["past"])
+    b.node("Add", ["new_img", "past"], ["view"])
+    b.valueInfo("view", DataType.float16, [1, 4])
+    b.fp16("scale", [], [0.125])
+    b.node("Mul", ["view", "scale"], ["view__scaled"])
+    b.node("Tanh", ["view__scaled"], ["tanh"])
+    b.valueInfo("tanh", DataType.float16, [1, 4])
+    b.node("Sigmoid", ["nav_map"], ["map"])
+    b.valueInfo("map", DataType.float16, [1, 4])
+    b.node("Tanh", ["view__scaled"], ["tanh__B"])
+    b.graph.nodes[b.graph.nodes.count - 1].name = "node_Tanh__B"
+    b.node("Sub", ["tanh__B", "tanh"], ["gate_dt"])
+    b.node("Sum", ["tanh", "gate_dt", "map"], ["outputs"])
+    b.node("Concat", ["tail", "outputs"], ["next_state_feat_q"], [.int("axis", 0)])
+    b.output("outputs", DataType.float16, [1, 4])
+    b.output("next_state_feat_q", DataType.float16, [3, 4])
+    var model = Model()
+    model.irVersion = 8
+    model.graph = b.graph
+
+    let parts = try #require(try Split.merged(model))
+    let (driving, copy) = (parts.driving.graph!, parts.forecast.graph!)
+    #expect(driving.nodes.flatMap(\.outputs) == ["tail", "past", "view", "view__scaled", "tanh", "map"])
+    #expect(driving.inputs.map(\.key) == ["new_img", "nav_map", "navigation", "state_feat_q"])
+    #expect(driving.outputs.map(\.key) == ["view__scaled", "tanh", "map"])
+    #expect(driving.outputs[0].elemType == DataType.float16)
+    #expect(driving.outputs[0].shape?.dims.map(\.value) == [1, 4])
+    #expect(copy.nodes.flatMap(\.outputs) == ["tail", "tanh__B", "gate_dt", "outputs", "next_state_feat_q"])
+    #expect(copy.inputs.map(\.key) == ["view__scaled", "tanh", "map", "state_feat_q"])
+    #expect(copy.outputs.map(\.key) == ["outputs", "next_state_feat_q"])
+  }
+
   /// A source tensor that writes data_location DEFAULT out (BMRLNAP v3's do)
   /// is still EXTERNAL once moved: its own field goes, it does not follow and win.
   @Test func movedTensorDropsItsOwnDataLocation() throws {

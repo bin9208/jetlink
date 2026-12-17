@@ -108,6 +108,16 @@ public enum Split {
   public static let mergedPrefix = "intent_"
   public static let mergedStatePrefix = "state_intent_"
 
+  /// The names a driving model with a second copy of some of its layers and a
+  /// gate between the two (N16 KR xC25, export_gated.py) gives the copy's
+  /// nodes and tensors, and the gate's.
+  static let copySuffix = "__B"
+  static let gatePrefix = "gate_"
+
+  /// The copied-branch models by the start of their SHA-256: an app before
+  /// carrot.92 compiled them in one piece.
+  public static let copiedModels: Set<String> = ["d4111c9dccfb5f71"]
+
   /// A driving model with the route forecast merged onto it, as (the driving
   /// model, the forecast), run one after the other; nil for any other model.
   ///
@@ -122,9 +132,26 @@ public enum Split {
   /// its states, and all that read what those make (the assist on `outputs`).
   /// What crosses needs a recorded type and shape; a Cast's is its input's
   /// shape. The maker of any other goes into the forecast's part too.
+  ///
+  /// A model with a copied branch (`copySuffix`) is cut the same way, for the
+  /// same reason: the copy, the gate and all that reads them (the end of
+  /// `outputs` and the queues filled from it) are the second part. A part
+  /// that reads a piece of a queue cuts it for itself (`queuePieces`), so
+  /// N16's 8 MB of features do not go from one to the other.
+  ///
+  /// A graph input neither part reads (the `navigation` of a map-only model)
+  /// stays with the driving model: the spec declares it, and an engine
+  /// without it does not load.
   static func merged(_ model: Model) throws -> (driving: Model, forecast: Model)? {
-    guard let g = model.graph, g.inputs.contains(where: { $0.key.hasPrefix(mergedStatePrefix) }) else { return nil }
+    guard let g = model.graph else { return nil }
+    let copied = !g.inputs.contains { $0.key.hasPrefix(mergedStatePrefix) }
+    if copied, !g.nodes.contains(where: { ($0.name ?? "").hasSuffix(copySuffix) }) { return nil }
+    func own(_ name: String) -> Bool {
+      copied ? name.contains(copySuffix) || name.hasPrefix(gatePrefix) : name.hasPrefix(mergedPrefix)
+    }
     let initializers = Set(g.initializers.map(\.key))
+    let scalars = Set(g.initializers.filter { $0.dims.isEmpty }.map(\.key))
+    let remade = copied ? queuePieces(g) : []
     var types: [String: ValueInfo] = [:]
     for vi in g.valueInfo + g.inputs + g.outputs
     where vi.elemType != 0 && (vi.shape.map { $0.dims.allSatisfy { $0.value != nil } } ?? false) {
@@ -137,10 +164,17 @@ public enum Split {
       types[vi.key] = vi
       added.append(vi)
     }
+    // The preparation's 1/8 before a norm both branches read: without a type
+    // its Mul would take the driving model's own branch along to the copy's part.
+    for node in g.nodes where copied && node.op == "Mul" && node.inputs.count == 2 && scalars.contains(node.inputs[1]) {
+      guard let out = node.outputs.first, types[out] == nil, let x = types[node.inputs[0]], let dims = x.shape?.dims else { continue }
+      let vi = ValueInfo.tensor(out, x.elemType, dims.map { $0.value! })
+      types[vi.key] = vi
+      added.append(vi)
+    }
 
     var forecast = g.nodes.map { node in
-      (node.name ?? "").hasPrefix(mergedPrefix) || node.outputs.contains { $0.hasPrefix(mergedPrefix) }
-        || node.inputs.contains { $0.hasPrefix(mergedStatePrefix) }
+      own(node.name ?? "") || node.outputs.contains(where: own) || node.inputs.contains { $0.hasPrefix(mergedStatePrefix) }
     }
     guard forecast.contains(true) else { return nil }
     var handed: [String] = []
@@ -158,7 +192,7 @@ public enum Split {
       for (k, node) in g.nodes.enumerated() where !forecast[k] {
         // a node on constants alone is made again in each part that reads it
         if node.inputs.allSatisfy({ $0.isEmpty || initializers.contains($0) }) { continue }
-        let crossing = node.outputs.filter { !$0.isEmpty && read.contains($0) }
+        let crossing = node.outputs.filter { !$0.isEmpty && read.contains($0) && !remade.contains($0) }
         if crossing.contains(where: { types[$0] == nil }) {
           forecast[k] = true
           moved = true
@@ -176,14 +210,33 @@ public enum Split {
     var madeBy: [String: Bool] = [:]
     for (k, node) in g.nodes.enumerated() { for name in node.outputs { madeBy[name] = forecast[k] } }
     let outputs = g.outputs.map(\.key)
+    let everRead = Set(g.nodes.flatMap(\.inputs))
     func part(_ isForecast: Bool, _ crossing: [String]) throws -> Model {
-      var reads = Set<String>()
+      var reads = isForecast ? [] : Set(g.inputs.map(\.key)).subtracting(everRead)
       for (k, node) in g.nodes.enumerated() where forecast[k] == isForecast { reads.formUnion(node.inputs) }
+      // and what makes those again, back to the graph's inputs
+      for node in g.nodes.reversed() where node.outputs.contains(where: { remade.contains($0) && reads.contains($0) }) {
+        reads.formUnion(node.inputs)
+      }
       let inputs = (isForecast ? crossing : []) + g.inputs.map(\.key).filter(reads.contains)
       let gives = outputs.filter { madeBy[$0] == isForecast }
       return try extractor.extract(inputs: inputs, outputs: (isForecast ? [] : crossing.filter { !gives.contains($0) }) + gives)
     }
     return (try part(false, handed), try part(true, handed))
+  }
+
+  /// The state queues other than the images', and what is only cut, cast or
+  /// laid out anew from them.
+  static func queuePieces(_ g: Graph) -> Set<String> {
+    let initializers = Set(g.initializers.map(\.key))
+    let layoutOps: Set<String> = ["Slice", "Cast", "Identity", "Reshape", "Squeeze", "Unsqueeze", "Transpose"]
+    var pieces = Set(g.inputs.map(\.key).filter { $0.hasPrefix("state_") && !Patches.imageInputs.contains($0) })
+    for node in g.nodes where layoutOps.contains(node.op) {
+      if let x = node.inputs.first, pieces.contains(x), node.inputs.dropFirst().allSatisfy({ $0.isEmpty || initializers.contains($0) }) {
+        pieces.formUnion(node.outputs.filter { !$0.isEmpty })
+      }
+    }
+    return pieces
   }
 
   /// Tensors made from the graph's inputs other than the images, and
