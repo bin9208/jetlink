@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -120,7 +120,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
 
@@ -155,7 +155,9 @@ jobs:
         run: make -C macos project
 
       - name: Check the committed project is fresh
-        run: git diff --exit-code macos/Jetlink.xcodeproj
+        # Not the scheme's buildArchitectures line: xcodegen 2.48 began
+        # writing it, and the runners do not all have the same xcodegen.
+        run: git diff --exit-code -I buildArchitectures macos/Jetlink.xcodeproj
         # project.yml is the source of truth; the generated project is
         # committed so `open` works without xcodegen. Run `make -C macos
         # project` and commit the result when this fails.
@@ -172,7 +174,7 @@ jobs:
       - name: Check the committed iPhone project is fresh
         run: |
           make -C ios project
-          git diff --exit-code ios/Jetlink.xcodeproj
+          git diff --exit-code -I buildArchitectures ios/Jetlink.xcodeproj
 
       - name: Compile the iPhone app for iOS
         run: make -C ios typecheck
@@ -197,16 +199,17 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Cache the onnxruntime tarball and the build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/jetlink-build
             JetlinkKit/.build
           key: swift-linux-${{ matrix.arch }}-${{ hashFiles('scripts/build-linux.sh', 'JetlinkKit/Package.resolved') }}
 
-      - name: Install curl
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
-        # The swift image has no curl, which build-linux.sh fetches with.
+      - name: Install curl and unzip
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
+        # The swift image has neither: build-linux.sh fetches with curl, and
+        # LiteRT comes as a wheel, a zip.
 
       - name: Fetch onnxruntime
         run: |
@@ -227,6 +230,18 @@ jobs:
         # macOS. The golden frames are held to a 0.999 correlation here, as on
         # Android: onnxruntime's Linux build computes fp16 MatMul in fp16.
 
+      - name: Run LiteRT's GPU on Mesa's software Vulkan
+        if: matrix.arch == 'x86_64'
+        run: |
+          apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          litert=$(scripts/build-linux.sh linux-x86_64 litert)
+          export JETLINK_LITERT_DIR="$litert" JETLINK_LITERT_SOFTWARE_VULKAN=1 LD_LIBRARY_PATH="$ORT/lib"
+          swift test --package-path JetlinkKit -Xcc -I"$ORT/include" --filter 'LiteRt|VulkanGPU'
+          JetlinkKit/.build/debug/jetlink-server backends --backend litert --litert-libs "$litert"
+        # What an AMD or Intel PC runs, LiteRT's WebGPU accelerator (Dawn) on
+        # Vulkan, from the wheel install.sh unpacks, on llvmpipe: the runner
+        # has no GPU, so the server's llvmpipe refusal is lifted for the job.
+
       - name: Install numpy and pytest
         run: |
           apt-get install -y --no-install-recommends python3-pip
@@ -246,11 +261,12 @@ jobs:
       matrix:
         include:
           - {flavor: linux-aarch64, runner: ubuntu-22.04-arm}
+          - {flavor: linux-aarch64-trt11, runner: ubuntu-22.04-arm}
           - {flavor: linux-x86_64, runner: ubuntu-22.04}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/jetlink-build
           key: jetlink-build-${{ matrix.flavor }}-${{ hashFiles('scripts/build-linux.sh', 'JetlinkKit/Scripts/fixture-pins.txt') }}
@@ -272,7 +288,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -280,7 +296,7 @@ jobs:
       # Gradle and the app's dependencies, saved from main for every run
       - uses: gradle/actions/setup-gradle@v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: libjetlink-arm64-v8a
           path: swift-out
@@ -292,7 +308,7 @@ jobs:
         # and check the gadget's IDs, the port and the onnxruntime release
         # against Pinned.swift.
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Jetlink-android
           path: android/app/build/outputs/apk/stable/release/app-stable-release.apk
@@ -327,7 +343,7 @@ jobs:
         run: ditto -c -k --keepParent macos/build/Jetlink.app macos/build/Jetlink-unsigned.zip
 
       - name: Upload the app
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Jetlink-unsigned
           path: macos/build/Jetlink-unsigned.zip

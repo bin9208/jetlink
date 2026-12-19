@@ -8,9 +8,16 @@ final class Loaded {
   let spec: ModelSpec
   let engine: any Engine
   let staging: any FrameStaging
+  /// What comma's modeld gives each of the spec's extra inputs, as far as the
+  /// model index or Jetlink knows, for the comma to send back every frame.
+  let extraInputValues: [String: Double]
 
-  init(sha256: String, spec: ModelSpec, engine: any Engine, staging: any FrameStaging) {
+  /// The spec as ENGINE_RESP carries it.
+  var wireSpec: [String: Any] { spec.wireDictionary(values: extraInputValues) }
+
+  init(sha256: String, spec: ModelSpec, engine: any Engine, staging: any FrameStaging, extraInputValues: [String: Double] = [:]) {
     self.sha256 = sha256
+    self.extraInputValues = extraInputValues
     self.spec = spec
     self.engine = engine
     self.staging = staging
@@ -68,6 +75,9 @@ protocol ModelFetching: AnyObject, Sendable {
   /// hello's `fetches`, which a comma parked without this server goes by to
   /// decide whether to fetch a new pick itself.
   var canFetch: Bool { get }
+  /// What comma's modeld gives a model's extra inputs, as the model index on
+  /// disk says; empty when it names none.
+  func inputValues(_ sha256: String, ref: String?) -> [String: Double]
 }
 
 package enum HostError: Error, CustomStringConvertible {
@@ -247,7 +257,7 @@ public final class EngineHost: @unchecked Sendable {
       return ["state": "none", "detail": "", "sha256": NSNull(), "chunk": chunk]
     }
     if let loaded, loaded.sha256 == sha256, frameSkip == nil || loaded.spec.frameSkip == frameSkip {
-      return ["state": "ready", "detail": "", "sha256": sha256, "chunk": chunk, "spec": loaded.spec.wireDictionary()]
+      return ["state": "ready", "detail": "", "sha256": sha256, "chunk": chunk, "spec": loaded.wireSpec]
     }
     if let job, job.sha256 == sha256, job.state != .ready {
       return ["state": job.state.rawValue, "detail": job.detail, "sha256": sha256, "chunk": chunk]
@@ -338,7 +348,7 @@ public final class EngineHost: @unchecked Sendable {
   }
 
   private func readyStatus(_ loaded: Loaded) -> [String: Any] {
-    ["state": "ready", "detail": "", "sha256": loaded.sha256, "chunk": ModelConstants.chunk, "spec": loaded.spec.wireDictionary()]
+    ["state": "ready", "detail": "", "sha256": loaded.sha256, "chunk": ModelConstants.chunk, "spec": loaded.wireSpec]
   }
 
   /// The spec a cached artifact's sidecar carries, if it has one.
@@ -409,6 +419,9 @@ public final class EngineHost: @unchecked Sendable {
     do {
       // One engine resident at a time: a build needs the memory.
       unload()
+      // What the Neural Engine has compiled so far, to tell what this build or load adds.
+      NeuralEngineCache.forgetUntracked()
+      let neuralEngineBefore = NeuralEngineCache.bundles()
       var spec = spec
       if !job.loadOnly {
         spec = try buildJob(request, entry: entry, modelPath: modelPath, spec: spec)
@@ -447,8 +460,10 @@ public final class EngineHost: @unchecked Sendable {
       // A frame or two on zeros: minutes on a phone's CPU, so it ticks.
       let warming = engine!
       let loaded = try Ticker.during(interval: 1, Ticker.paced("warm", "warming up", took: 0, report: progressFn)) {
-        try warm(warming, spec: ready)
+        try warm(warming, spec: ready, ref: request.ref)
       }
+      recordNeuralEngineCopies(entry, before: neuralEngineBefore)
+      cache.pruneStale(protect: entry.path)
       engine = nil
       lock.lock()
       self.loaded = loaded
@@ -496,6 +511,16 @@ public final class EngineHost: @unchecked Sendable {
   }
 
   private func buildJob(_ request: Request, entry: CacheEntry, modelPath: URL, spec: ModelSpec?) throws -> ModelSpec {
+    // Out of room part way, a build fails with CoreML's "MIL FileWriter"
+    // error: refuse one whose files cannot fit, and say what it takes.
+    let modelBytes = request.nbytes > 0 ? request.nbytes : Files.size(of: modelPath)
+    if let need = backend.storageNeed(modelBytes: modelBytes),
+      let free = Files.freeBytes(at: entry.path.deletingLastPathComponent()),
+      let short = need.shortfall(for: .prepare, free: free), short.blocking
+    {
+      log.warning("not building \(request.sha256.prefix(16)): \(short.message)")
+      throw HostError.failed(short.message)
+    }
     var spec = spec
     if spec == nil {
       progress("parse", 0, "reading model metadata", force: true)
@@ -507,6 +532,18 @@ public final class EngineHost: @unchecked Sendable {
     return spec!
   }
 
+  /// The Neural Engine's compiled copies this build and load added, kept in
+  /// the artifact's sidecar so they go with it (NeuralEngineCache): gigabytes
+  /// that nothing else names. A copy CoreML reused adds nothing.
+  private func recordNeuralEngineCopies(_ entry: CacheEntry, before: Set<String>) {
+    let added = NeuralEngineCache.bundles().subtracting(before)
+    guard !added.isEmpty else { return }
+    var meta = Artifact.sidecar(entry.path)
+    let known = meta[NeuralEngineCache.sidecarKey] as? [String] ?? []
+    meta[NeuralEngineCache.sidecarKey] = Set(known).union(added).sorted()
+    try? Artifact.writeSidecar(entry.path, meta)
+  }
+
   private func writeSpec(_ entry: CacheEntry, _ spec: ModelSpec) {
     var meta = Artifact.sidecar(entry.path)
     if meta["spec"] == nil {
@@ -515,7 +552,7 @@ public final class EngineHost: @unchecked Sendable {
     }
   }
 
-  private func warm(_ engine: any Engine, spec: ModelSpec) throws -> Loaded {
+  private func warm(_ engine: any Engine, spec: ModelSpec, ref: String?) throws -> Loaded {
     try checkShapes(engine, spec: spec)
     let staging = try Staging.forModel(spec, engine: engine)
     // Warm on zeros, so the first real frame pays for nothing lazy.
@@ -523,7 +560,23 @@ public final class EngineHost: @unchecked Sendable {
     let warmed = try engine.warm()
     log.info("\(warmed)")
     staging.reset()
-    return Loaded(sha256: spec.sha256, spec: spec, engine: engine, staging: staging)
+    return Loaded(sha256: spec.sha256, spec: spec, engine: engine, staging: staging, extraInputValues: extraInputValues(spec, ref: ref))
+  }
+
+  /// What the comma is to send as the model's extra inputs (behavior_cond):
+  /// the index's value where it names one, else what every model so far takes.
+  private func extraInputValues(_ spec: ModelSpec, ref: String?) -> [String: Double] {
+    guard !spec.extraInputs.isEmpty else { return [:] }
+    let named = fetcher?.inputValues(spec.sha256, ref: ref) ?? [:]
+    let values = ModelConstants.extraInputValues.merging(named) { $1 }.filter { spec.extraInputs.contains($0.key) }
+    for name in spec.extraInputs {
+      if let value = values[name] {
+        log.info("\(name) is an extra input of this model; the comma sends \(value)\(named[name] == nil ? "" : ", as the model index says")")
+      } else {
+        log.warning("\(name) is an extra input of this model, and no value for it is known: the comma will not drive with it")
+      }
+    }
+    return values
   }
 
   private static func stageZeros(_ staging: any FrameStaging, spec: ModelSpec) throws {

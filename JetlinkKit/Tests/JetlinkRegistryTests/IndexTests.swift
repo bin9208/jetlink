@@ -44,6 +44,26 @@ struct IndexParseTests {
     #expect(index.size(oid: String(repeating: "e", count: 64)) == 5)
   }
 
+  @Test func aRefsInputsAreTheValuesItsModelTakes() throws {
+    let conditioned = String(repeating: "e", count: 64)
+    let (first, recompiled, plain) = (String(repeating: "a", count: 40), String(repeating: "b", count: 40), String(repeating: "c", count: 40))
+    let index = try ModelIndex.parse([
+      "schema": 1,
+      "refs": [
+        first: ["oid": .string(conditioned), "size": 5, "inputs": ["behavior_cond": 1.0, "name": "text"]],
+        recompiled: ["oid": .string(conditioned), "size": 5],
+        plain: ["oid": .string(RegistryFixture.oid), "size": 9],
+      ],
+      "models": [["ref": .string(recompiled), "oid": .string(conditioned), "size": 5]],
+    ])
+    #expect(index.inputValues(ref: first, oid: conditioned) == ["behavior_cond": 1])
+    // a recompile of it, listed without any, and one asked for by its hash alone
+    #expect(index.inputValues(ref: recompiled, oid: conditioned) == ["behavior_cond": 1])
+    #expect(index.inputValues(ref: nil, oid: conditioned) == ["behavior_cond": 1])
+    #expect(index.inputValues(ref: plain, oid: RegistryFixture.oid).isEmpty)
+    #expect(index.inputValues(ref: first, oid: RegistryFixture.oid).isEmpty)
+  }
+
   @Test func anIndexItCannotUseSaysWhy() {
     let cases: [(JSON, String)] = [
       (["models"], "the index is not a JSON object"),

@@ -81,8 +81,6 @@ struct TFLiteFile {
     let signature: [Int]
     let type: Int8
     let buffer: Int
-    /// QuantizationParameters.scale; empty when the tensor has none.
-    var scales: [Float] = []
   }
 
   struct Operator {
@@ -129,7 +127,7 @@ struct TFLiteFile {
     tensors = subgraph.tables(0).map { t in
       Tensor(
         name: t.string(3) ?? "", shape: t.int32s(0).map { Int($0) }, signature: t.int32s(7).map { Int($0) }, type: t.i8(1),
-        buffer: Int(t.u32(2)), scales: t.table(4)?.int32s(2).map { Float(bitPattern: UInt32(bitPattern: $0)) } ?? [])
+        buffer: Int(t.u32(2)))
     }
     inputs = subgraph.int32s(1).map { Int($0) }
     outputs = subgraph.int32s(2).map { Int($0) }
@@ -203,11 +201,6 @@ struct TFLiteInterpreter {
     case TFLite.TensorType.float32.rawValue: return try Elements.floats(b, as: DataType.float, for: file.tensors[t].name)
     case TFLite.TensorType.float16.rawValue: return try Elements.floats(b, as: DataType.float16, for: file.tensors[t].name)
     case TFLite.TensorType.int32.rawValue: return try Elements.integers(b, as: DataType.int32, for: file.tensors[t].name).map { Float($0) }
-    case TFLite.TensorType.int8.rawValue:
-      // symmetric, one scale per slice along dimension 0 (or one for all)
-      let scales = file.tensors[t].scales
-      let per = max(b.count / max(scales.count, 1), 1)
-      return b.enumerated().map { i, byte in Float(Int8(bitPattern: byte)) * (scales.isEmpty ? 1 : scales[min(i / per, scales.count - 1)]) }
     default: return b.map { Float($0) }
     }
   }
@@ -227,13 +220,7 @@ struct TFLiteInterpreter {
       values[i] = v
     }
     for o in file.operators {
-      var out = try step(o)
-      // An int8 tensor holds what its scale can say: rounded, saturated.
-      let t = file.tensors[o.outputs[0]]
-      if t.type == TFLite.TensorType.int8.rawValue, let scale = t.scales.first {
-        out = out.map { min(max(($0 / scale).rounded(), -128), 127) * scale }
-      }
-      values[o.outputs[0]] = out
+      values[o.outputs[0]] = try step(o)
     }
     var out: [String: [Float]] = [:]
     for i in file.outputs { out[file.tensors[i].name] = try get(i) }
@@ -287,7 +274,7 @@ struct TFLiteInterpreter {
       if file.tensors[o.outputs[0]].type == TFLite.TensorType.float16.rawValue { return x.map { Float(Float16($0)) } }
       if file.tensors[o.outputs[0]].type == TFLite.TensorType.int32.rawValue { return x.map { $0.rounded(.towardZero) } }
       return x
-    case "DEQUANTIZE", "RESHAPE", "QUANTIZE":
+    case "DEQUANTIZE", "RESHAPE":
       return x
     case "TRANSPOSE":
       let perm = try ints(o.inputs[1])

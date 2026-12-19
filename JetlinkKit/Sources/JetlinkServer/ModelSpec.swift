@@ -22,6 +22,20 @@ public enum ModelConstants {
   /// A route forecast beside the driving output (n16_*_intent), for the app's
   /// display: this output itself never goes to the comma.
   public static let intent = "intent"
+  /// What each layout consumes itself; every other input is an extra input.
+  public static let statefulInputs = Set(Pinned.statefulInputs)
+  public static let queuedInputs = Set(Pinned.queuedInputs)
+  /// Carrot's own inputs of a stateful graph, which are not extra inputs:
+  /// the route map and the maneuver floats, which the comma sends, and the
+  /// front vector world's camera, which no comma sends yet (it refuses such a
+  /// model), so a benchmark leaves it at zeros.
+  public static let carrotInputs: Set<String> = [navMap, navigation, "fvw_img"]
+  /// What comma's modeld gives an extra input, for a model the index names no
+  /// value of: 1.0 in every behavior-conditioned model so far.
+  public static let extraInputValues: [String: Double] = ["behavior_cond": 1]
+  /// An extra input is conditioning, a few floats a frame; a bigger one needs
+  /// code that knows what it is, and the model is refused.
+  public static let maxExtraElements = Pinned.maxExtraElements
 }
 
 public struct NamedShape: Sendable, Equatable {
@@ -118,6 +132,22 @@ public struct ModelSpec: Sendable, Equatable {
     }
   }
 
+  /// The inputs this layout does not consume itself, in name order: staged
+  /// from the floats after the three scalars (behavior_cond), and named to
+  /// the comma as `extra_inputs`. spec.py's extra_input_names.
+  public var extraInputs: [String] { extraShapes.map(\.name) }
+
+  /// Extra inputs too big to be conditioning.
+  public var oversizedInputs: [String] {
+    extraShapes.filter { $0.count > ModelConstants.maxExtraElements }.map(\.name)
+  }
+
+  private var extraShapes: [NamedShape] {
+    let consumed = stateful ? ModelConstants.statefulInputs.union(ModelConstants.carrotInputs).union(statePairs.map(\.input))
+      : ModelConstants.queuedInputs
+    return inputShapes.filter { !consumed.contains($0.name) }.sorted { $0.name < $1.name }
+  }
+
   // MARK: vision
 
   /// (1, 12, H, W); queued graphs only.
@@ -139,6 +169,9 @@ public struct ModelSpec: Sendable, Equatable {
 
   /// What `warp` on the comma produces: narrow and wide stacked.
   public var warpedShape: [Int] {
+    // a stateful graph says its frame's shape itself: (2, 6, H, W) today, and
+    // whatever a full-frame graph takes (camera buffers as they are)
+    if stateful, let frame = input(ModelConstants.statefulFrame) { return frame }
     let (h, w) = modelHW
     return [2, 6, h, w]
   }
@@ -154,20 +187,23 @@ public struct ModelSpec: Sendable, Equatable {
   }
 
   /// The floats a frame sends after the image: compile_modeld's
-  /// packed_npy_inputs less prev_feat, which the server keeps.
+  /// packed_npy_inputs less prev_feat, which the server keeps. A navigation
+  /// graph (carrot's N16) takes its maneuver floats right after the three
+  /// scalars, where every comma that drives one puts them; the extra inputs
+  /// come last.
   public var packedShapes: [NamedShape] {
     let scalars = [
       NamedShape("traffic_convention", input("traffic_convention") ?? []),
       NamedShape("action_t", input("action_t") ?? []),
     ]
+    let extra = extraShapes.map { NamedShape($0.name, [$0.count]) }
     if stateful {
-      // the pulse is the graph's own input; a navigation graph (carrot's
-      // N16) takes its maneuver floats after the scalars
+      // the pulse is the graph's own input
       let navigation = input(ModelConstants.navigation).map { [NamedShape(ModelConstants.navigation, $0)] } ?? []
-      return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars + navigation
+      return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars + navigation + extra
     }
     let dp = input("desire_pulse") ?? [0, 0, 0]
-    return [NamedShape("desire", [dp.count > 2 ? dp[2] : 0])] + scalars
+    return [NamedShape("desire", [dp.count > 2 ? dp[2] : 0])] + scalars + extra
   }
 
   /// The hidden state a queued graph's server feeds back each frame, as floats.
@@ -180,6 +216,18 @@ public struct ModelSpec: Sendable, Equatable {
     for entry in packedShapes {
       out.append((entry.name, offset..<(offset + entry.count), entry.shape))
       offset += entry.count
+    }
+    return out
+  }
+
+  /// The floats of a frame with nothing to say, for a benchmark: zeros, but
+  /// each extra input at the value a comma sends every frame (1.0 for
+  /// behavior_cond), so the model runs as it does on the road.
+  public var restingPacked: [Float] {
+    var out = [Float](repeating: 0, count: packedCount)
+    for (name, range, _) in packedLayout {
+      guard extraInputs.contains(name), let value = ModelConstants.extraInputValues[name] else { continue }
+      for i in range { out[i] = Float(value) }
     }
     return out
   }
@@ -236,6 +284,9 @@ public struct ModelSpec: Sendable, Equatable {
       "input_shapes": Dictionary(uniqueKeysWithValues: inputShapes.map { ($0.name, $0.shape) }),
       "output_shapes": Dictionary(uniqueKeysWithValues: outputShapes.map { ($0.name, $0.shape) }),
       "output_slices": Dictionary(uniqueKeysWithValues: outputSlices.map { ($0.name, [$0.start ?? NSNull(), $0.stop ?? NSNull()] as [Any]) }),
+      // which inputs this server stages from the floats after the three: a
+      // comma refuses a model whose extra inputs a server does not name
+      "extra_inputs": extraInputs,
     ]
   }
 
@@ -252,13 +303,22 @@ public struct ModelSpec: Sendable, Equatable {
   /// The spec as a comma is told it: without the outputs only the app reads
   /// (`intent`). openpilot's contract check counts the outputs, the driving
   /// one and each state's, and refuses a model with any more.
-  public func wireDictionary() -> [String: Any] {
-    guard output(ModelConstants.intent) != nil else { return dictionary() }
+  ///
+  /// Only a model with extra inputs names them, with `values`, what comma's
+  /// modeld gives each (`extra_input_values`): a comma from before them reads
+  /// every other model's spec as it always has.
+  public func wireDictionary(values: [String: Double] = [:]) -> [String: Any] {
     let shown = outputShapes.filter { $0.name != ModelConstants.intent }
-    return ModelSpec(
+    var spec = ModelSpec(
       sha256: sha256, nbytes: nbytes, frameSkip: frameSkip, inputShapes: inputShapes, outputShapes: shown, outputSlices: outputSlices,
       checkpoint: checkpoint
     ).dictionary()
+    if extraInputs.isEmpty {
+      spec["extra_inputs"] = nil
+    } else {
+      spec["extra_input_values"] = values.filter { extraInputs.contains($0.key) }
+    }
+    return spec
   }
 
   public static func from(_ d: [String: Any]) throws -> ModelSpec {

@@ -362,6 +362,10 @@ class TestTransport(OpenpilotTest):
     gadget.note_link('cable', '192.168.60.3')
     self.assertEqual(status.link_transport(), 'iOS over USB (192.168.60.3)')
 
+  def test_wifi_names_the_phone_it_dials_whatever_the_records_say(self):
+    gadget.note_link('cable', '192.168.60.3')
+    self.assertEqual(status.link_transport('wifi'), 'Wi-Fi (172.20.10.1:5599)')
+
   def test_it_never_raises(self):
     with mock.patch.object(gadget, 'link_kind', side_effect=OSError('gone')):
       self.assertEqual(status.link_transport(), 'USB')
@@ -510,7 +514,7 @@ class TestTheSnapshot(OpenpilotTest):
   def test_its_fields_are_only_ever_added(self):
     self.assertEqual(Status._fields, ('enabled', 'mode', 'transport', 'present', 'port', 'ready', 'reason', 'progress',
                                       'model', 'default_model', 'standin', 'running', 'active', 'running_sha256',
-                                      'running_checkpoint'))
+                                      'running_checkpoint', 'fetch', 'downloaded', 'standin_ref'))
 
   def test_a_model_in_the_list_says_whether_it_is_built_or_downloaded(self):
     models = [{'name': 'Built', 'ref': 'r1', 'oid': 'b' * 64, 'size': 10},
@@ -626,6 +630,10 @@ class TestWhatThePanelsDerive(unittest.TestCase):
     for enabled in (False, True):
       self.assertEqual(snapshot(enabled=enabled, present=not enabled).holds_port, enabled)
 
+  def test_wifi_leaves_the_port_to_adb(self):
+    self.assertFalse(snapshot(enabled=True, mode='wifi').holds_port)
+    self.assertTrue(snapshot(enabled=True, mode='ios').holds_port)
+
 
 class TestPhase(unittest.TestCase):
   def test_each_phase_and_what_outranks_what(self):
@@ -695,6 +703,7 @@ class TestCodes(unittest.TestCase):
           given.append(node.args[0])
         reported |= {g.value for g in given if isinstance(g, ast.Constant) and g.value}
     reported.add(link.ModelMissing.code)
+    reported.add(link.ModelUnsupported.code)
     if not SWIFT_SOURCES.is_dir():
       self.assertLessEqual(reported, set(status.PROGRESS_CODES))
       self.skipTest('no JetlinkKit checkout: its stages are not checked')

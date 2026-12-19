@@ -248,13 +248,6 @@ extension LiteRTLowering {
         try alias(n.outputs[0], v)
         return
       }
-      if forNPU && target == .uint8 && model.tensors[i].type == .float32 {
-        // The image values stay FLOAT32 for the NPU, as the inputs they
-        // came from are: 0...255 already.
-        try alias(n.outputs[0], v)
-        count("uint8 Casts kept FLOAT32")
-        return
-      }
       let o = try define(n.outputs[0], model.tensors[i].shape, target)
       emit(.cast, [i], [o], .cast(from: model.tensors[i].type, to: target))
     }
@@ -515,18 +508,12 @@ extension LiteRTLowering {
     let tensors = try parts.map { try tensor($0) }
     let o = try define(n.outputs[0], out, model.tensors[tensors[0]].type)
     if rank > Self.gpuRank {
-      // Above rank 4, on [outer, axis, inner] views of every part; for the
-      // NPU on rank-4 views that merge as few neighbours as it takes
-      // (concatView), as sliceView's minimal ones do.
+      // Above rank 4, on [outer, axis, inner] views of every part.
       let outer = out[..<axis].reduce(1, *)
       let inner = out[(axis + 1)...].reduce(1, *)
-      let (groups, at) = forNPU ? Self.concatView(out, axis: axis) : ([Array(0..<axis), [axis], Array((axis + 1)..<rank)], 1)
-      func view(_ shape: [Int]) -> [Int] {
-        forNPU ? groups.map { $0.reduce(1) { $0 * shape[$1] } } : [outer, shape[axis], inner]
-      }
-      let views = tensors.enumerated().map { k, t in reshaped(t, view(model.tensors[t].shape), "\(n.outputs[0])__view\(k)") }
-      let joined = addTensor("\(n.outputs[0])__joined", view(out), model.tensors[o].type)
-      emit(.concatenation, views, [joined], .concatenation(axis: Int32(at)))
+      let views = tensors.enumerated().map { k, t in reshaped(t, [outer, model.tensors[t].shape[axis], inner], "\(n.outputs[0])__view\(k)") }
+      let joined = addTensor("\(n.outputs[0])__joined", [outer, out[axis], inner], model.tensors[o].type)
+      emit(.concatenation, views, [joined], .concatenation(axis: 1))
       emit(.reshape, [joined, int32Tensor(out, "\(n.outputs[0])__shape")], [o], .reshape(newShape: out.map { Int32($0) }))
       count("rank-\(rank) concatenations on a view")
       return
@@ -596,9 +583,7 @@ extension LiteRTLowering {
   mutating func emitSlice(_ i: Int, begin: [Int], end: [Int], step: [Int], into o: Int, _ name: String) {
     let shape = model.tensors[i].shape
     let out = model.tensors[o].shape
-    if shape.count > Self.gpuRank, let v = Self.sliceView(shape: shape, begin: begin, end: end, step: step, out: out, minimal: forNPU),
-      v.shape.count <= Self.gpuRank
-    {
+    if shape.count > Self.gpuRank, let v = Self.sliceView(shape: shape, begin: begin, end: end, step: step, out: out), v.shape.count <= Self.gpuRank {
       let input = reshaped(i, v.shape, "\(name)__view")
       let sliced = addTensor("\(name)__sliced", v.out, model.tensors[i].type)
       emitSlice(input, begin: v.begin, end: v.end, step: v.step, into: sliced, name)
@@ -627,60 +612,23 @@ extension LiteRTLowering {
   /// The largest rank LiteRT's GPU takes.
   static let gpuRank = 4
 
-  /// A rank-4 grouping of `shape`'s axes for a concatenation along `axis`:
-  /// the axis alone, the others merged with a neighbour as few times as it
-  /// takes, the pair whose product is smallest first. Returns the groups in
-  /// order and the axis's place among them.
-  static func concatView(_ shape: [Int], axis: Int) -> (groups: [[Int]], axis: Int) {
-    var groups = shape.indices.map { [$0] }
-    while groups.count > gpuRank {
-      let pairs = groups.indices.dropLast().filter { !groups[$0].contains(axis) && !groups[$0 + 1].contains(axis) }
-      guard let k = pairs.min(by: { a, b in
-        (groups[a] + groups[a + 1]).reduce(1) { $0 * shape[$1] } < (groups[b] + groups[b + 1]).reduce(1) { $0 * shape[$1] }
-      })
-      else { break }
-      groups[k] += groups[k + 1]
-      groups.remove(at: k + 1)
-    }
-    return (groups, groups.firstIndex { $0.contains(axis) }!)
-  }
-
   /// A slice of a tensor of rank above 4 as a slice of a smaller view of
   /// it: axes of size 1 dropped and, if that leaves more than 4, each run of
   /// neighbouring axes the slice takes whole merged into one. Merging no
   /// more than that keeps the view's last axes the tensor's, so the RESHAPEs
   /// around it are more often ones that cancel than copies on the GPU. nil
   /// when nothing can go.
-  ///
-  /// `minimal` (the NPU's) merges no more neighbours than it takes to get
-  /// to rank 4, the pair whose product is smallest first: Light Speed 2's
-  /// image queue [2, 5, 6, 128, 256] sliced along its frames becomes
-  /// [2, 5, 768, 256] rather than [2, 5, 196608]. MediaTek's MDLA ran the
-  /// model's first 260 operators, these views among them, in 2 s; the 2580
-  /// after them added 36 ms.
-  static func sliceView(shape: [Int], begin: [Int], end: [Int], step: [Int], out: [Int], minimal: Bool = false)
+  static func sliceView(shape: [Int], begin: [Int], end: [Int], step: [Int], out: [Int])
     -> (shape: [Int], begin: [Int], end: [Int], step: [Int], out: [Int])?
   {
     let merge = shape.filter { $0 != 1 }.count > gpuRank
     var groups: [(whole: Bool, axes: [Int])] = []
     for k in shape.indices where shape[k] != 1 {
       let whole = begin[k] == 0 && step[k] == 1 && out[k] == shape[k]
-      if merge, !minimal, whole, let last = groups.last, last.whole {
+      if merge, whole, let last = groups.last, last.whole {
         groups[groups.count - 1].axes.append(k)
       } else {
         groups.append((whole, [k]))
-      }
-    }
-    if merge && minimal {
-      while groups.count > gpuRank {
-        let pairs = groups.indices.dropLast().filter { groups[$0].whole && groups[$0 + 1].whole }
-        guard let k = pairs.min(by: { a, b in
-          groups[a].axes.reduce(1) { $0 * shape[$1] } * groups[a + 1].axes.reduce(1) { $0 * shape[$1] }
-            < groups[b].axes.reduce(1) { $0 * shape[$1] } * groups[b + 1].axes.reduce(1) { $0 * shape[$1] }
-        })
-        else { return nil }
-        groups[k].axes += groups[k + 1].axes
-        groups.remove(at: k + 1)
       }
     }
     guard groups.count < shape.count else { return nil }
@@ -919,11 +867,7 @@ extension LiteRTLowering {
     }
     guard case .tensor(let i) = x, model.tensors[i].type == .float32 else { throw OnnxError("Expand is lowered for float tensors only") }
     let tx = try operand(x, rank: out.count, "\(n.outputs[0])__lhs")
-    // For the NPU the ones have the output's whole shape, so only x is
-    // broadcast: MediaTek's MDLA refuses a MUL whose inputs each spread the
-    // other ([1, 9, 1, 512] by [1, 1, 32, 1] in Light Speed 2). The GPU
-    // takes the small ones.
-    let spread = forNPU ? out : zip(model.tensors[tx].shape, out).map { $0 == $1 ? 1 : $1 }
+    let spread = zip(model.tensors[tx].shape, out).map { $0 == $1 ? 1 : $1 }
     let ones = floatTensor([Float](repeating: 1, count: spread.reduce(1, *)), spread, "\(n.outputs[0])__ones")
     let o = try define(n.outputs[0], out, .float32)
     emit(.mul, [tx, ones], [o], .mul)
@@ -1023,131 +967,12 @@ extension LiteRTLowering {
     guard da[da.count - 1] == db[db.count - 2] else { throw OnnxError("MatMul of \(da) and \(db)") }
     let batch = try Self.broadcast(Array(da.dropLast(2)), Array(db.dropLast(2)))
     let out = batch + [da[da.count - 2], db[db.count - 1]]
-    // For the NPU: the GPU keeps carrot.7's BATCH_MATMULs by a constant
-    // [K, N] (Light Speed 2 ran 94 ms on a Dimensity 9300's GPU so, as with
-    // the NPU's rewrites). int8 weights take the FULLY_CONNECTED form on the
-    // GPU too: its int8
-    // weights behind a DEQUANTIZE, half the bytes if the GPU keeps them so.
-    if forNPU || int8Weights, case .constant(let w) = b, try matmulAsFullyConnected(n, a, w, out) {
-      return
-    }
-    // A constant right-hand side stays [K, N] for the GPU.
-    // Run-time operands share a rank.
+    // A constant right-hand side stays [K, N]; run-time operands share a rank.
     let rank = max(da.count, db.count)
     let ta = try operand(a, rank: rank, "\(n.outputs[0])__lhs")
     let tb = try operand(b, rank: rank, "\(n.outputs[0])__rhs")
     let o = try define(n.outputs[0], out, .float32)
     emit(.batchMatmul, [ta, tb], [o], .batchMatmul(adjX: false, adjY: false))
-  }
-
-  /// A MatMul by a constant [K, N] (leading 1s allowed) as a
-  /// FULLY_CONNECTED on the left side flattened to [M, K], reshaped back to
-  /// `out`. A BATCH_MATMUL of a rank-3 or rank-4 left side and a rank-2
-  /// constant is what TFLite's GPU takes, but MediaTek's NeuroPilot refuses
-  /// it ("BatchMatMulLayer: input rank is invalid"), and one refused op
-  /// fails the whole module there: Light Speed 2 had 116 of them and the
-  /// APU took none of its 2483 ops. FULLY_CONNECTED is what an NPU runs a
-  /// linear layer as anyway. False, with nothing emitted, for a weight of
-  /// another element type or with a real batch.
-  /// A [rows, cols] weight transposed to FULLY_CONNECTED's [cols, rows] and
-  /// stored int8 with one symmetric scale, behind a DEQUANTIZE to FLOAT32:
-  /// weight-only quantization, half an fp16 weight's bytes for an NPU that
-  /// keeps it int8.
-  private mutating func int8Weight(_ w: Constant, rows: Int, cols: Int, _ name: String) throws -> Int {
-    let values = try floats(w)
-    var bytes = [UInt8](repeating: 0, count: rows * cols)
-    // One scale for the whole weight: MediaTek's MDLA refuses a DEQUANTIZE
-    // with one per channel ("Per-channel quantization is unsupported").
-    let peak = values.reduce(Float(0)) { max($0, abs($1)) }
-    let scale = peak > 0 ? peak / 127 : 1
-    let scales = [scale]
-    for c in 0..<cols {
-      for r in 0..<rows {
-        let q = min(max((values[r * cols + c] / scale).rounded(), -127), 127)
-        bytes[c * rows + r] = UInt8(bitPattern: Int8(q))
-      }
-    }
-    let q = addTensor(name, [cols, rows], .int8, buffer: buffer(bytes))
-    model.tensors[q].scales = scales
-    model.tensors[q].quantizedDimension = 0
-    let dequantized = addTensor("\(name)__f32", [cols, rows], .float32)
-    // with the fp16 weights' DEQUANTIZEs, ahead of every other op
-    prologue.append(TFLite.Operator(op: .dequantize, inputs: [q], outputs: [dequantized]))
-    count("int8 weights")
-    return dequantized
-  }
-
-  private mutating func matmulAsFullyConnected(_ n: Node, _ a: Value, _ w: Constant, _ out: [Int]) throws -> Bool {
-    guard w.type == DataType.float || w.type == DataType.float16, w.dims.dropLast(2).allSatisfy({ $0 == 1 }) else { return false }
-    let name = n.outputs[0]
-    let (k, units) = (w.dims[w.dims.count - 2], w.dims[w.dims.count - 1])
-    var weight2D = w
-    weight2D.dims = [k, units]
-    let weight =
-      int8Weights
-      ? try int8Weight(weight2D, rows: k, cols: units, "\(w.name)__q")
-      : try transposedWeight(weight2D, rows: k, cols: units, "\(w.name)__t")
-    let x = try tensor(a)
-    let shape = model.tensors[x].shape
-    let rows = shape.dropLast().reduce(1, *)
-    let flat = shape.count == 2 ? x : reshaped(x, [rows, k], "\(name)__flat")
-    let fc = out == [rows, units] ? try define(name, out, .float32) : addTensor("\(name)__fc", [rows, units], .float32)
-    if fullyInt8 {
-      try int8FullyConnected(flat, weight2D, k: k, units: units, into: fc, name)
-    } else {
-      emit(.fullyConnected, [flat, weight, -1], [fc], .fullyConnected(keepNumDims: false))
-    }
-    if out != [rows, units] {
-      let o = try define(name, out, .float32)
-      emit(.reshape, [fc, int32Tensor(out, "\(name)__shape")], [o], .reshape(newShape: out.map { Int32($0) }))
-    }
-    count("MatMuls by a constant as FULLY_CONNECTED")
-    return true
-  }
-
-  /// Scales the fully int8 FULLY_CONNECTEDs assume of what they read and
-  /// write: a LayerNorm's output reaches about 8, a layer's sum about 16.
-  /// Guesses, for timing alone; a model run so computes wrong outputs.
-  static let int8InputRange: Float = 8
-  static let int8OutputRange: Float = 16
-
-  /// `flat` [rows, k] times a [k, units] weight into FLOAT32 `o`, all int8
-  /// on the way (fullyInt8): QUANTIZE, a FULLY_CONNECTED of int8 in and out
-  /// with an int8 weight of one scale per output channel, DEQUANTIZE. The
-  /// MDLA's own kind of layer, at half the bytes of fp16 weights.
-  private mutating func int8FullyConnected(_ flat: Int, _ w: Constant, k: Int, units: Int, into o: Int, _ name: String) throws {
-    let values = try floats(w)
-    var bytes = [UInt8](repeating: 0, count: k * units)
-    var scales = [Float](repeating: 1, count: units)
-    for c in 0..<units {
-      var peak: Float = 0
-      for r in 0..<k { peak = max(peak, abs(values[r * units + c])) }
-      let scale = peak > 0 ? peak / 127 : 1
-      scales[c] = scale
-      for r in 0..<k {
-        bytes[c * k + r] = UInt8(bitPattern: Int8(min(max((values[r * units + c] / scale).rounded(), -127), 127)))
-      }
-    }
-    let weight = addTensor("\(w.name)__q8", [units, k], .int8, buffer: buffer(bytes))
-    model.tensors[weight].scales = scales
-    let rows = model.tensors[flat].shape[0]
-    let xq = addTensor("\(name)__xq", [rows, k], .int8)
-    model.tensors[xq].scales = [Self.int8InputRange / 127]
-    emit(.quantize, [flat], [xq], .quantize)
-    let yq = addTensor("\(name)__yq", [rows, units], .int8)
-    model.tensors[yq].scales = [Self.int8OutputRange / 127]
-    emit(.fullyConnected, [xq, weight, -1], [yq], .fullyConnected(keepNumDims: false))
-    emit(.dequantize, [yq], [o], .dequantize)
-    count("fully int8 FULLY_CONNECTEDs")
-  }
-
-  /// A convolution's or FULLY_CONNECTED's bias, a FLOAT32 constant of any
-  /// length. A long fp16 one would otherwise be stored FLOAT16 behind a
-  /// DEQUANTIZE, whose output MediaTek's NeuroPilot does not count as
-  /// constant: "MDLA: bias should be constant" failed the APU's compile of
-  /// Light Speed 2 at its 32 convolutions of 1024 and 2048 channels.
-  mutating func biasTensor(_ values: [Float], _ name: String) -> Int {
-    addTensor("\(name)__bias_f32", [values.count], .float32, buffer: buffer(Elements.encode(values, as: DataType.float)))
   }
 
   mutating func gemm(_ n: Node) throws {
@@ -1228,6 +1053,13 @@ extension LiteRTLowering {
     }
   }
 
+  /// A convolution's or FULLY_CONNECTED's bias, a FLOAT32 constant of any
+  /// length, as Carrot's GPU conversion has always kept it: the few numbers of
+  /// one are no reason for a DEQUANTIZE of their own.
+  mutating func biasTensor(_ values: [Float], _ name: String) -> Int {
+    addTensor("\(name)__bias_f32", [values.count], .float32, buffer: buffer(Elements.encode(values, as: DataType.float)))
+  }
+
   mutating func conv(_ n: Node) throws {
     let name = n.outputs[0]
     let x = try tensor(n.inputs[0])
@@ -1279,59 +1111,22 @@ extension LiteRTLowering {
       nhwc = padded
       padding = .valid
     }
-    let biasValues: [Float]
+    let filter = try convFilter(w, depthwise: depthwise, "\(name)__filter")
+    let bias: Int
     if n.inputs.count > 2, !n.inputs[2].isEmpty {
       guard let b = constant(n.inputs[2]), b.count == filters else { throw OnnxError("Conv needs a constant bias of \(filters)") }
-      biasValues = try floats(b)
+      bias = biasTensor(try floats(b), name)
     } else {
-      biasValues = [Float](repeating: 0, count: filters)
+      bias = biasTensor([Float](repeating: 0, count: filters), name)
     }
     let result = addTensor("\(name)__nhwc_out", [batch, out[0], out[1], filters], .float32)
     if depthwise {
-      // A depthwise convolution over more channels than MediaTek's MDLA
-      // holds ("cannot fit on internal buffers": Light Speed 2's 1024 and
-      // 2048 channel 7x7 ones, depending on the chip) runs as one per
-      // depthwiseChannels, joined along the channels. For the NPU only: the
-      // GPU runs them whole.
-      let multiplier = filters / channels
-      let part = forNPU && multiplier == 1 && channels > Self.depthwiseChannels ? Self.depthwiseChannels : channels
-      let weight = part < channels ? try bytes(w) : []
-      let rowBytes = try Self.elementSize(w) * kh * kw
-      var pieces: [Int] = []
-      for start in stride(from: 0, to: channels, by: part) {
-        let count = min(part, channels - start)
-        let whole = count == channels
-        let suffix = whole ? "" : "__ch\(start)"
-        var input = nhwc
-        if !whole {
-          input = addTensor("\(name)__in\(suffix)", [batch, model.tensors[nhwc].shape[1], model.tensors[nhwc].shape[2], count], .float32)
-          emit(
-            .slice, [nhwc, int32Tensor([0, 0, 0, start], "\(name)__begin\(suffix)"),
-              int32Tensor([batch, model.tensors[nhwc].shape[1], model.tensors[nhwc].shape[2], count], "\(name)__size\(suffix)")],
-            [input], .slice)
-        }
-        let slice = whole
-          ? w
-          : Constant(
-            name: "\(w.name)\(suffix)", dims: [count, 1, kh, kw], type: w.type,
-            bytes: .owned(Array(weight[(start * rowBytes)..<((start + count) * rowBytes)])))
-        let filter = try convFilter(slice, depthwise: true, "\(name)__filter\(suffix)")
-        let bias = biasTensor(Array(biasValues[start..<(start + count * multiplier)]), "\(name)\(suffix)")
-        let piece = whole ? result : addTensor("\(name)__nhwc_out\(suffix)", [batch, out[0], out[1], count], .float32)
-        emit(
-          .depthwiseConv2d, [input, filter, bias], [piece],
-          .depthwiseConv2d(
-            padding: padding, strideW: Int32(strides[1]), strideH: Int32(strides[0]), multiplier: Int32(multiplier),
-            dilationW: Int32(dilations[1]), dilationH: Int32(dilations[0])))
-        pieces.append(piece)
-      }
-      if pieces.count > 1 {
-        emit(.concatenation, pieces, [result], .concatenation(axis: 3))
-        count("depthwise convolutions split by \(Self.depthwiseChannels) channels")
-      }
+      emit(
+        .depthwiseConv2d, [nhwc, filter, bias], [result],
+        .depthwiseConv2d(
+          padding: padding, strideW: Int32(strides[1]), strideH: Int32(strides[0]), multiplier: Int32(filters / channels),
+          dilationW: Int32(dilations[1]), dilationH: Int32(dilations[0])))
     } else {
-      let filter = try convFilter(w, depthwise: false, "\(name)__filter")
-      let bias = biasTensor(biasValues, "\(name)")
       emit(
         .conv2d, [nhwc, filter, bias], [result],
         .conv2d(padding: padding, strideW: Int32(strides[1]), strideH: Int32(strides[0]), dilationW: Int32(dilations[1]), dilationH: Int32(dilations[0])))
@@ -1339,12 +1134,6 @@ extension LiteRTLowering {
     let o = try define(name, [batch, filters, out[0], out[1]], .float32)
     emit(.transpose, [result, int32Tensor([0, 3, 1, 2], "\(name)__nchw_perm")], [o], .transpose)
   }
-
-  /// The most channels one DEPTHWISE_CONV_2D takes (conv): what every
-  /// Dimensity from the 9000 (MT6983) to the 9400 (MT6991) compiles a 7x7 one
-  /// of, checked with android/scripts/mediatek-compile-check.sh. The 9300
-  /// takes 1024, the 9200 and 9000 not.
-  static let depthwiseChannels = 512
 
   /// The weight in TFLite's layout: OIHW to OHWI for CONV_2D, [O, 1, kH, kW]
   /// to [1, kH, kW, O] for DEPTHWISE_CONV_2D. A large fp16 weight is

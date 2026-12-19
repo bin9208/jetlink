@@ -70,33 +70,18 @@ public enum LiteRtProfile: String, CaseIterable, Sendable {
 /// model compiled for the NPU (LiteRtArtifact).
 ///
 /// Nothing here has run on a phone yet: the GPU path is Metal's on a Mac,
-/// Android's OpenCL one follows LiteRT 2.2.0's documentation and source, and
+/// Android's OpenCL one follows LiteRT's documentation and source, and
 /// the NPU's follows LiteRT's source, the Pixel system library it calls
 /// (seen in Pixel 8, 9 and 10 Pro Fold factory images), and Google's
 /// compiler for Tensor, which compiles every op of Cinque Terre V3 as the
 /// conversion writes it for a G5.
 public final class LiteRtBackend: EngineBackend {
   /// What JetlinkONNX's LiteRTPreparation writes now: an artifact converted
-  /// under another version rebuilds. 2: a MatMul by a constant is a
-  /// FULLY_CONNECTED (MediaTek's NeuroPilot refused the BATCH_MATMUL).
-  /// 3: every bias is a FLOAT32 constant (NeuroPilot's MDLA refused one
-  /// behind a DEQUANTIZE). 4: a depthwise convolution over more than 512
-  /// channels is split, and Expand's ones have the output's shape (what
-  /// MDLA could not hold or broadcast). 5: for the NPU, uint8 inputs are
-  /// FLOAT32 (the APU cannot CAST them, and a CAST on the GPU beside it
-  /// failed the compiled model). 6, the GPU's: the NPU's rewrites are the
-  /// NPU's alone, and the GPU's conversion is carrot.7's again. The NPU's
-  /// stays 5, so its 10-minute compile on a MediaTek is kept. The NPU's 6:
-  /// rank-5 views merge as few axes as it takes (sliceView's minimal).
-  static func conversionVersion(_ profile: LiteRtProfile) -> Int { 6 }
-
-  /// How the NPU's compile is set up, kept with an artifact built for the
-  /// NPU's profile. 1: LiteRT sees only the phone's vendor's compiler plugin
-  /// (jl_litert.c, vendor_libraries); before it, Google Tensor's plugin took
-  /// a MediaTek phone's model and left the MediaTek plugin nothing it could
-  /// compile. A build that fell back to the GPU under an older setup is
-  /// built again, so the NPU gets its first real try.
-  static let npuSetupVersion = 1
+  /// under another version rebuilds. Carrot's 2 to 6 were the rewrites a
+  /// MediaTek APU's compiler asked for. 7 has none of them, now that Jetlink
+  /// leaves a MediaTek phone's model to its GPU (its APU took over 50 ms a
+  /// frame): a Google Tensor's NPU gets the GPU's conversion, as upstream's does.
+  static let conversionVersion = 7
 
   public let name = "litert"
   /// A directory: the converted model and the GPU's compile cache.
@@ -111,6 +96,8 @@ public final class LiteRtBackend: EngineBackend {
   /// good for; "" where the app names none.
   private let firmware: String
   let log = ServerLog(category: "litert")
+  /// The Vulkan GPU LiteRT runs on, on a Linux PC; nil elsewhere.
+  public let vulkan: VulkanGPU?
 
   /// `libraries` is the directory holding libLiteRt and its GPU
   /// accelerator, the Android app's nativeLibraryDir; nil reads
@@ -119,20 +106,32 @@ public final class LiteRtBackend: EngineBackend {
   /// compiled programs are for; nil is HostChip's name for this machine.
   /// `firmware` is Android's Build.FINGERPRINT: the NPU's compiler is part
   /// of the system, so the NPU's artifacts are for one system build.
-  public init(profile: LiteRtProfile, preparer: any ModelPreparer, libraries: URL? = nil, chip: String? = nil, firmware: String? = nil) {
+  ///
+  /// `vulkan` is the GPU a Linux PC runs LiteRT's WebGPU accelerator on
+  /// (`VulkanGPU.forLiteRT`): the chip, unless one is named, and what the
+  /// server reads the GPU's sensors from.
+  public init(
+    profile: LiteRtProfile, preparer: any ModelPreparer, libraries: URL? = nil, chip: String? = nil, firmware: String? = nil,
+    vulkan: VulkanGPU? = nil
+  ) {
     self.profile = profile
     self.preparer = preparer
     self.libraries = libraries
-    self.chip = HostChip.resolve(chip)
+    self.chip = HostChip.resolve(chip ?? vulkan?.chip)
     self.firmware = firmware ?? ""
+    self.vulkan = vulkan
   }
 
-  /// The GPU accelerator's library, which LiteRT opens from beside its own.
+  /// The GPU accelerator's library, which LiteRT opens from beside its own:
+  /// Metal's on Apple platforms, OpenCL's on Android, and on Linux WebGPU's,
+  /// which runs on the system's Vulkan.
   static var gpuLibrary: String {
     #if os(macOS) || os(iOS)
       "libLiteRtMetalAccelerator.dylib"
-    #else
+    #elseif os(Android)
       "libLiteRtClGlAccelerator.so"
+    #else
+      "libLiteRtWebGpuAccelerator.so"
     #endif
   }
 
@@ -157,23 +156,22 @@ public final class LiteRtBackend: EngineBackend {
     }
   }
 
-  /// Throws what keeps this process from the NPU: no Google Tensor or
-  /// MediaTek NPU library in the phone's system, or LiteRT's libraries for
-  /// that NPU missing beside libLiteRt.
+  /// Throws what keeps this process from the NPU: LiteRT's Google Tensor
+  /// libraries missing beside libLiteRt, or no Tensor NPU library in the
+  /// phone's system.
   static func checkNPU(libraries: URL?) throws {
     #if os(Android)
       guard let libraries else { throw LiteRtError("the NPU's libraries are looked for beside libLiteRt, and the app named no directory") }
-      guard let vendor = LiteRtRuntime.npuVendor else {
-        throw LiteRtError(
-          "this phone's system gives apps neither \(LiteRtRuntime.googleTensorSystemLibrary), the Google Tensor NPU's library (Pixel 8 and later), "
-            + "nor a MediaTek APU's NeuroPilot adapter (\(LiteRtRuntime.mediaTekSystemLibraries.joined(separator: ", "))); "
-            + "the GPU profile runs on any phone")
-      }
-      if let missing = vendor.libraries.first(where: { !FileManager.default.fileExists(atPath: libraries.appending(path: $0).path) }) {
+      if let missing = LiteRtRuntime.googleTensorLibraries.first(where: { !FileManager.default.fileExists(atPath: libraries.appending(path: $0).path) }) {
         throw LiteRtError("\(missing) is not in the app's libraries, so LiteRT cannot reach the NPU")
       }
+      guard LiteRtRuntime.hasGoogleTensorNPU else {
+        throw LiteRtError(
+          "this phone's system gives apps no \(LiteRtRuntime.googleTensorSystemLibrary), the Google Tensor NPU's library (Pixel 8 and later); "
+            + "the GPU profile runs on any phone")
+      }
     #else
-      throw LiteRtError("LiteRT's NPU profile runs on Android, on a Google Tensor G3 (Pixel 8) or later or a MediaTek Dimensity APU")
+      throw LiteRtError("LiteRT's NPU profile runs on Android, on a Google Tensor G3 (Pixel 8) or later")
     #endif
   }
 
@@ -236,7 +234,7 @@ public final class LiteRtBackend: EngineBackend {
       let convertStarted = Date()
       let convertTook = (expect["convert_seconds"] as? NSNumber)?.doubleValue ?? 0
       let converted = try Ticker.during(interval: 1, Ticker.paced("convert", "converting the model for LiteRT", took: convertTook, report: report)) {
-        try LiteRTPreparation.prepare(source: model, into: staged, forNPU: profile == .npu)
+        try LiteRTPreparation.prepare(source: model, into: staged)
       }
       let convertSeconds = Date().timeIntervalSince(convertStarted)
       log.info("converted \(model.lastPathComponent): \(converted.summary)")
@@ -281,8 +279,7 @@ public final class LiteRtBackend: EngineBackend {
       } catch {
         guard target == .npu else { throw error }
         // The NPU's compile can fail after the plugin took the model: the
-        // compiled model then fails to come together (an op left to the GPU
-        // beside the APU's partition did, on a MediaTek). The GPU runs it.
+        // compiled model then fails to come together. The GPU runs it.
         refusal = copyLiteRtLog(since: compileStarted)
         log.warning("the model compiled for the NPU did not load (\(error)), so \(model.lastPathComponent) runs on the GPU")
         report("compile", 0, "compiling for the GPU")
@@ -295,9 +292,6 @@ public final class LiteRtBackend: EngineBackend {
         refusal = copyLiteRtLog(since: compileStarted)
       }
       var meta = LiteRtArtifact.meta(self, model: model, started: started)
-      if profile == .npu {
-        meta["npu_setup"] = LiteRtBackend.npuSetupVersion
-      }
       if profile == .npu && hardware != .npu {
         // Kept with the artifact: every later load says again why the NPU
         // choice runs on the GPU, not only this build.
@@ -320,13 +314,10 @@ public final class LiteRtBackend: EngineBackend {
   // MARK: load
 
   public func load(artifact: URL, report: @escaping ProgressFn) throws -> any Engine {
-    let meta = try LiteRtArtifact.open(artifact, profile: profile)
+    let meta = try LiteRtArtifact.open(artifact)
     // What the build found runs the model: the NPU, or for the NPU's profile
     // the GPU when it could not take it, which a load does not ask again.
     let target = profile == .npu && meta["hardware"] as? String != LiteRtProfile.npu.rawValue ? .gpu : profile
-    if profile == .npu && target != .npu && ((meta["npu_setup"] as? NSNumber)?.intValue ?? 0) < LiteRtBackend.npuSetupVersion {
-      throw ArtifactInvalid("\(artifact.lastPathComponent): the NPU refused it under an older setup of its compiler plugins; building again for the NPU")
-    }
     // LiteRT reads the compiled model back rather than compile again. A load
     // that never finished prepares the model again, whose own compile is
     // marked: one that got the app killed then leaves the NPU to the GPU.

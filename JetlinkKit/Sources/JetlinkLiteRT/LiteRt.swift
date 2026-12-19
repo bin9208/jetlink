@@ -8,15 +8,20 @@ import JetlinkServer
 
 /// LiteRT, through the C shim in CLiteRt.
 public enum LiteRtRuntime {
-  /// The release jetlink builds against and ships: CLiteRt's headers, the
-  /// Mac's ai-edge-litert wheel and Android's AAR. LiteRT's C API reports no
-  /// version of its own.
-  public static let version = "2.2.0"
+  /// The release this platform ships (JL_LITERT_VERSION): Android's AAR,
+  /// elsewhere the ai-edge-litert wheel. LiteRT's C API reports no version of
+  /// its own.
+  public static let version = JL_LITERT_VERSION
 
   /// Where the tests and the command line find LiteRT's libraries when the
   /// host names none: the ai-edge-litert wheel's package directory, which
   /// holds libLiteRt and its GPU accelerator side by side.
   public static let directoryVariable = "JETLINK_LITERT_DIR"
+
+  /// $JETLINK_LITERT_DIR, nil when unset or empty.
+  public static var environmentDirectory: String? {
+    ProcessInfo.processInfo.environment[directoryVariable].flatMap { $0.isEmpty ? nil : $0 }
+  }
 
   /// Opens LiteRT and makes the process's environment, or throws why it
   /// cannot, in words an app can show. `directory` holds LiteRT's
@@ -24,16 +29,7 @@ public enum LiteRtRuntime {
   /// $JETLINK_LITERT_DIR, then to the loader's path. The first open that
   /// succeeds decides for the process; later calls return at once.
   public static func load(directory: URL? = nil) throws {
-    let path = directory?.path ?? ProcessInfo.processInfo.environment[directoryVariable]
-    #if os(Android)
-      if hasMediaTekNPU {
-        // NeuroPilot prints the execution plan of each model it compiles,
-        // which unit runs each layer, into the log: what tells a model that
-        // runs on the APU's MDLA from one that falls to its CPU. A compile
-        // only; it costs a run nothing.
-        setenv("MTKNN_ADAPTER_SHOW_EXEC_PLAN", "1", 0)
-      }
-    #endif
+    let path = directory?.path ?? environmentDirectory
     try LiteRtError.check(jl_litert_open(path))
   }
 
@@ -72,40 +68,9 @@ public enum LiteRtRuntime {
     /// Whether this process can open the Google Tensor NPU's system library.
     public static let hasGoogleTensorNPU: Bool = opens(googleTensorSystemLibrary)
 
-    /// The NeuroPilot adapter a MediaTek APU is reached through, under the
-    /// names LiteRT's MediaTek plugin tries (neuron_adapter_api.cc); the
-    /// app's manifest declares them. Whether a phone's vendor partition
-    /// gives them to apps is the phone maker's choice.
-    static let mediaTekSystemLibraries = [
-      "libneuronusdk_adapter.mtk.so", "libneuronusdk_adapter.9.mtk.so", "libneuronusdk_adapter.so",
-      "libneuron_adapter_mgvi.so", "libneuron_adapter.so",
-    ]
-
-    /// LiteRT's MediaTek libraries, built from LiteRT's source (its releases
-    /// ship none) and shipped beside libLiteRt.so as Google Tensor's are.
-    static let mediaTekLibraries = ["libLiteRtDispatch_MediaTek.so", "libLiteRtCompilerPlugin_MediaTek.so"]
-
-    /// The first NeuroPilot adapter this process can open, by name: which
-    /// one the phone gives apps, for the log.
-    public static let mediaTekAdapter: String? = mediaTekSystemLibraries.first(where: opens)
-
-    /// Whether this process can open a MediaTek APU's NeuroPilot adapter.
-    public static var hasMediaTekNPU: Bool { mediaTekAdapter != nil }
-
-    /// One line on the NPU this phone offers LiteRT, for the log: whose, and
-    /// through which system library.
-    public static var npuSummary: String {
-      switch npuVendor {
-      case .googleTensor: "Google Tensor NPU through \(googleTensorSystemLibrary)"
-      case .mediaTek: "MediaTek APU through \(mediaTekAdapter ?? "?")"
-      case nil:
-        "no NPU library open to apps (neither \(googleTensorSystemLibrary) nor \(mediaTekSystemLibraries.joined(separator: ", ")))"
-      }
-    }
-
-    /// The NPU this phone gives LiteRT, if any: a Google Tensor's first.
-    public static var npuVendor: NPUVendor? {
-      hasGoogleTensorNPU ? .googleTensor : hasMediaTekNPU ? .mediaTek : nil
+    /// One line on the NPU this phone offers LiteRT, for the log.
+    static var npuSummary: String {
+      hasGoogleTensorNPU ? "Google Tensor NPU through \(googleTensorSystemLibrary)" : "no NPU library open to apps (no \(googleTensorSystemLibrary))"
     }
 
     private static func opens(_ name: String) -> Bool {
@@ -114,24 +79,6 @@ public enum LiteRtRuntime {
       return true
     }
   #endif
-}
-
-/// Whose NPU LiteRT compiles a model for on the phone.
-public enum NPUVendor: Sendable {
-  case googleTensor
-  case mediaTek
-
-  /// LiteRT's dispatch library and compiler plugin for it, beside libLiteRt.
-  var libraries: [String] {
-    #if os(Android)
-      switch self {
-      case .googleTensor: LiteRtRuntime.googleTensorLibraries
-      case .mediaTek: LiteRtRuntime.mediaTekLibraries
-      }
-    #else
-      []
-    #endif
-  }
 }
 
 public struct LiteRtError: Error, CustomStringConvertible {
@@ -181,9 +128,8 @@ enum LiteRtLog {
 
   #if os(Android)
     /// What this process logged since `start`, info lines and up from every
-    /// tag: MediaTek's NeuroPilot and LiteRT's vendor plugins say why they
-    /// refused a model at info level, under their own tags. An app may read
-    /// its own.
+    /// tag: LiteRT's vendor plugin says why it refused a model at info level,
+    /// under its own tag. An app may read its own.
     static func lines(since start: Date, limit: Int = 200) -> [String] {
       guard let pipe = popen("logcat -d -v epoch --pid=\(getpid()) *:I", "r") else { return [] }
       defer { pclose(pipe) }
@@ -210,9 +156,7 @@ enum LiteRtCompileOptions: Sendable {
   /// an existing directory, for the next load with the same one. Where the
   /// NPU's compiler cannot take the model, the GPU runs it as `.gpu(cache:)`
   /// would: `LiteRtModel.hardware` tells which one did.
-  /// `tuned` compiles a MediaTek APU for turbo boost and low latency
-  /// (jl_litert_options.npu_tuned), for the NPU sweep.
-  case npu(compiled: URL, gpu: (directory: URL, key: String)?, tuned: Bool = false)
+  case npu(compiled: URL, gpu: (directory: URL, key: String)?)
   /// XNNPACK on the CPU, with a pool of `threads`.
   case cpu(threads: Int)
 }
@@ -233,16 +177,10 @@ final class LiteRtModel: @unchecked Sendable {
     case .gpu(let programs):
       shim.gpu = 1
       cache = programs
-    case .npu(let directory, let programs, let tuned):
+    case .npu(let directory, let programs):
       shim.gpu = 1
       cache = programs
       npuCache = directory
-      shim.npu_tuned = tuned ? 1 : 0
-      #if os(Android)
-        if LiteRtRuntime.npuVendor == .mediaTek {
-          shim.npu_vendor = Int32(JL_LITERT_NPU_MEDIATEK)
-        }
-      #endif
     case .cpu(let threads):
       shim.cpu_threads = Int32(threads)
     }
@@ -287,8 +225,8 @@ final class LiteRtModel: @unchecked Sendable {
 
   /// What runs the model: on an NPU compile, the NPU, or the GPU when the
   /// NPU's compiler could not take it. The NPU when any input or output is
-  /// its: an op it left to the GPU, as the uint8 image input's CAST on a
-  /// MediaTek APU, makes that input the GPU's, not the model.
+  /// its: an op it left to the GPU, as the uint8 image input's CAST may be,
+  /// makes that input the GPU's, not the model.
   var hardware: LiteRtProfile {
     get throws {
       var best = LiteRtProfile.cpu

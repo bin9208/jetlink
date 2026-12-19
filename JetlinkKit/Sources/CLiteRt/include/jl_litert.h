@@ -5,13 +5,14 @@
 // own, and runs.
 //
 // LiteRT is opened at run time everywhere, from a directory the caller names
-// or else the loader's path: on a Mac the ai-edge-litert wheel's
-// libLiteRt.dylib, on Android the LiteRT AAR's libLiteRt.so from the app's
+// or else the loader's path: on a Mac and on Linux the ai-edge-litert wheel's
+// libLiteRt, on Android the LiteRT AAR's libLiteRt.so from the app's
 // nativeLibraryDir. LiteRT then opens its GPU accelerator from the same
-// directory (libLiteRtMetalAccelerator.dylib, libLiteRtClGlAccelerator.so),
+// directory (libLiteRtMetalAccelerator.dylib, libLiteRtClGlAccelerator.so,
+// on Linux libLiteRtWebGpuAccelerator.so, which needs the system's Vulkan),
 // and for an NPU the vendor's dispatch library and compiler plugin
 // (libLiteRtDispatch_GoogleTensor.so, libLiteRtCompilerPlugin_google_tensor.so).
-// The build needs only the 2.2.0 headers in vendor/.
+// The build needs only the 2.2.0 headers in vendor/: 2.4.2 only adds to them.
 //
 // Every call that can fail returns NULL on success, or a message the caller
 // frees with jl_litert_free.
@@ -23,6 +24,16 @@
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+// The LiteRT release this platform ships, in every artifact's tag: Android's
+// AAR from Google Maven, and elsewhere the ai-edge-litert wheel, which PyPI has
+// only up to 2.4.1. Not 2.4.1: it renamed the CPU options, so the "xnnpack"
+// thread count jl_litert.c writes went unread; 2.4.2 reverted the rename.
+#if defined(__ANDROID__)
+#define JL_LITERT_VERSION "2.4.2"
+#else
+#define JL_LITERT_VERSION "2.2.0"
 #endif
 
 // LiteRtHwAccelerators' bits.
@@ -53,17 +64,7 @@ typedef struct {
   // `gpu` names instead. The model gets an environment of its own, as this
   // directory is an environment's option.
   const char *npu_cache_dir;
-  // Whose NPU: JL_LITERT_NPU_GOOGLE_TENSOR or JL_LITERT_NPU_MEDIATEK, for
-  // the vendor options the compile carries.
-  int npu_vendor;
-  // A MediaTek APU compiled for its turbo boost, with its L1 cache and for
-  // low latency, rather than for a fast single answer alone (0): the NPU
-  // sweep's comparison.
-  int npu_tuned;
 } jl_litert_options;
-
-#define JL_LITERT_NPU_GOOGLE_TENSOR 0
-#define JL_LITERT_NPU_MEDIATEK 1
 
 // Opens LiteRT from `directory`, NULL or "" for the loader's path, and makes
 // the process's environment. The first call that succeeds decides; later

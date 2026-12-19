@@ -62,48 +62,21 @@ public enum LiteRTPreparation {
   /// Where each buffer after the flatbuffer starts: a multiple of this.
   static let alignment = 64
 
-  /// `forNPU` converts for an NPU (MediaTek's NeuroPilot, checked with
-  /// android/scripts/mediatek-compile-check.sh), the GPU's conversion
-  /// otherwise:
-  /// - uint8 inputs and outputs (the camera images and their queue, N16's
-  ///   route map) are FLOAT32 ones holding the same 0...255: the APU cannot
-  ///   CAST uint8, and a CAST left to the GPU between the input and the
-  ///   APU's partition failed the compiled model ("Failed to register buffer
-  ///   requirement"). The host stages any input type.
-  /// - a MatMul by a constant is a FULLY_CONNECTED, a depthwise convolution
-  ///   over more than 512 channels is split, and Expand's ones have the
-  ///   output's shape: what NeuroPilot refused otherwise.
-  /// The GPU keeps the lowering it was fastest with.
-  /// `int8Weights` stores the MatMuls by a constant as FULLY_CONNECTEDs with
-  /// int8 weights, one scale each (MediaTek's MDLA refuses per-channel ones),
-  /// behind a DEQUANTIZE: half the bytes, for an accelerator that keeps them
-  /// int8. On the MDLA they ran slower than fp16.
-  /// `keepFraction` (a diagnostic) keeps the first part of the converted
-  /// graph's operators, the weights' DEQUANTIZEs aside, with every tensor
-  /// the part makes that the rest reads as an output: for timing a model a
-  /// part at a time on an accelerator. `keepOperators` keeps that many
-  /// instead.
-  public static func prepare(
-    source: URL, into directory: URL, forNPU: Bool = false, int8Weights: Bool = false, keepFraction: Double? = nil,
-    keepOperators: Int? = nil, imagesFloat16: Bool = false, fullyInt8: Bool = false
-  ) throws -> Report {
+  public static func prepare(source: URL, into directory: URL) throws -> Report {
     let data = try Data(contentsOf: source, options: .alwaysMapped)
     return try data.withUnsafeBytes { buf in
-      try prepare(Source(bytes: buf), into: directory, forNPU: forNPU, int8Weights: int8Weights, keepFraction: keepFraction, keepOperators: keepOperators,
-        imagesFloat16: imagesFloat16, fullyInt8: fullyInt8)
+      try prepare(Source(bytes: buf), into: directory)
     }
   }
 
-  private static func prepare(_ src: Source, into directory: URL, forNPU: Bool, int8Weights: Bool, keepFraction: Double?, keepOperators: Int?, imagesFloat16: Bool, fullyInt8: Bool
-  ) throws -> Report {
+  private static func prepare(_ src: Source, into directory: URL) throws -> Report {
     var (model, g) = try Decode.preparable(src)
     let stripped = try Patches.stripTinygradOps(&g, &model.opsets)
     guard let opset = model.opsets.first(where: { $0.domain.isEmpty || $0.domain == "ai.onnx" })?.version else {
       throw OnnxError("the model imports no default-domain opset")
     }
 
-    var lowered = try LiteRTLowering.lower(
-      g, opset: opset, src, forNPU: forNPU, int8Weights: int8Weights, imagesFloat16: imagesFloat16, fullyInt8: fullyInt8)
+    var lowered = try LiteRTLowering.lower(g, opset: opset, src)
     var removed = 0
     var fused = 0
     var moved = 0
@@ -115,11 +88,6 @@ public enum LiteRTPreparation {
       fused += f
       moved += m
       if r + f + m == 0 { break }
-    }
-    if let keepOperators {
-      cut(&lowered, operators: keepOperators)
-    } else if let keepFraction, keepFraction < 1 {
-      cut(&lowered, keeping: keepFraction)
     }
     let (tflite, buffers) = TFLiteOptimizer.compact(lowered)
 
@@ -160,35 +128,6 @@ public enum LiteRTPreparation {
     return Report(
       url: url, stripped: stripped, operators: operators, lowerings: lowered.counts, transposesRemoved: removed, transposesMoved: moved,
       reshapesFused: fused, flatbufferBytes: flatbuffer.count, weightBytes: Int64(file.count - flatbuffer.count))
-  }
-
-  /// Keeps the first `fraction` of the operators after the leading
-  /// DEQUANTIZEs; the outputs become the graph's own that the kept part
-  /// makes and every tensor it makes that a dropped operator reads.
-  /// `compact` then drops what nothing kept reads.
-  static func cut(_ l: inout LiteRTLowering, keeping fraction: Double) {
-    let ops = l.model.operators
-    let lead = ops.prefix { $0.op == .dequantize }.count
-    cut(&l, operators: Int((Double(ops.count - lead) * fraction).rounded()))
-  }
-
-  /// `cut(_:keeping:)` by a count of operators after the DEQUANTIZEs.
-  static func cut(_ l: inout LiteRTLowering, operators count: Int) {
-    let ops = l.model.operators
-    let lead = ops.prefix { $0.op == .dequantize }.count
-    let n = min(lead + max(count, 1), ops.count)
-    let kept = ops[..<n]
-    // what the kept operators compute, the weights' DEQUANTIZEs not: a
-    // weight a dropped operator reads is no output, it goes with it
-    let produced = Set(ops[lead..<n].flatMap(\.outputs))
-    let read = Set(ops[n...].flatMap(\.inputs))
-    var outputs = l.model.outputs.filter(produced.contains)
-    // FLOAT32 ones only: an integer output beside the APU's partition is a
-    // part it might not take, and the integers are shapes and indices.
-    outputs += produced.filter { read.contains($0) && !outputs.contains($0) && l.model.tensors[$0].type == .float32 }.sorted()
-    l.model.operators = Array(kept)
-    l.model.outputs = outputs
-    l.counts["operators kept of \(ops.count - lead)"] = n - lead
   }
 
   static func align(_ n: Int) -> Int {

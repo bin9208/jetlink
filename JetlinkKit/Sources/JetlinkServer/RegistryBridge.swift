@@ -19,6 +19,10 @@ extension Registry: ModelRegistry {
     try await fetch(pointer: Pointer(oid: sha256, size: size), progress: progress, shouldStop: shouldStop)
   }
 
+  public func inputValues(for sha256: String, ref: String?) -> [String: Double] {
+    modelIndex()?.inputValues(ref: ref, oid: sha256) ?? [:]
+  }
+
   public func nameModel(sha256: String, name: String) throws {
     try nameModel(sha256: sha256, name: name, bytes: 0, replace: false)
   }

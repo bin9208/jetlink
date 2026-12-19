@@ -118,7 +118,7 @@ extension EngineHost {
         return UInt8(truncatingIfNeeded: seed >> 24)
       }
       let base = (0..<spec.warpedBytes).map { _ in next() }
-      let zeros = [UInt8](repeating: 0, count: spec.packedBytes)
+      let resting = spec.restingPacked.withUnsafeBytes { [UInt8]($0) }
       var synthetic: [CameraFrame] = []
       for frame in 0..<ReferenceComparison.frames {
         // A moving picture: the base bytes shifted further each frame, part
@@ -127,7 +127,7 @@ extension EngineHost {
         let shift = (frame * 977) % max(1, warped.count)
         warped = Array(warped[shift...] + warped[..<shift])
         for i in stride(from: frame % 7, to: warped.count, by: 7) { warped[i] = next() }
-        synthetic.append(CameraFrame(warped: warped, packed: zeros))
+        synthetic.append(CameraFrame(warped: warped, packed: resting))
       }
       var cpuMs: [Double] = []
       // the one-piece build is another build only for a model with a forecast

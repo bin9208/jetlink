@@ -1,5 +1,4 @@
 import java.io.File
-import java.security.MessageDigest
 import javax.inject.Inject
 
 plugins {
@@ -23,7 +22,7 @@ val jetlinkVersionCode: Int =
         .let { (it.getOrElse(0) { 0 } * 10000) + (it.getOrElse(1) { 0 } * 100) + it.getOrElse(2) { 0 } }
 
 /** Jetlink Carrot's build of this upstream version (bin9208/jetlink releases). */
-val carrotBuild = 94
+val carrotBuild = 95
 
 android {
     namespace = "io.zoompilot.jetlink"
@@ -106,6 +105,12 @@ android {
             useLegacyPackaging = true
             // onnxruntime's Java binding; the server calls the C API.
             excludes += "**/libonnxruntime4j_jni.so"
+            // QNN's libraries for the NPUs before v69, which Chip.kt calls too old.
+            excludes += "**/libQnnDsp.so"
+            excludes += "**/libQnnDspV66Skel.so"
+            excludes += "**/libQnnDspV66Stub.so"
+            excludes += "**/libQnnHtpV68Skel.so"
+            excludes += "**/libQnnHtpV68Stub.so"
         }
     }
 
@@ -134,18 +139,12 @@ val onnxruntimeAar: Configuration by configurations.creating {
 }
 
 /**
- * The LiteRT AAR on its own, for its native libraries alone: libLiteRt.so and
- * its GPU accelerator, which the server opens from nativeLibraryDir. Its
- * Kotlin API and what that pulls in (litert-api, Guava, Play's AI delivery)
- * are not wanted.
+ * LiteRT's runtime, GPU accelerator and Google Tensor NPU runtime AARs on
+ * their own, for their native libraries alone, which the server opens from
+ * nativeLibraryDir. Their Kotlin API and what that pulls in (litert-api,
+ * Guava, Play's AI delivery) are not wanted.
  */
-val litertAar: Configuration by configurations.creating {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-
-/** LiteRT's NPU runtime libraries, a zip from its GitHub release (settings.gradle.kts). */
-val litertNpu: Configuration by configurations.creating {
+val litertAars: Configuration by configurations.creating {
     isCanBeConsumed = false
     isTransitive = false
 }
@@ -169,8 +168,9 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     onnxruntimeAar(variantOf(libs.onnxruntime.qnn) { artifactType("aar") })
-    litertAar(variantOf(libs.litert) { artifactType("aar") })
-    litertNpu(variantOf(libs.litert.npu) { artifactType("zip") })
+    litertAars(variantOf(libs.litert) { artifactType("aar") })
+    litertAars(variantOf(libs.litert.gpu) { artifactType("aar") })
+    litertAars(variantOf(libs.litert.npu) { artifactType("aar") })
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -221,70 +221,40 @@ val swiftBuild = tasks.register<SwiftBuild>("swiftBuild") {
 }
 
 /**
- * LiteRT's runtime and GPU accelerator out of its AAR, and Google Tensor's
- * dispatch library and compiler plugin out of the same release's NPU zip,
- * for arm64 as the rest. LiteRT opens them all from nativeLibraryDir. The
- * zip comes from GitHub rather than Maven, so its hash is checked.
+ * LiteRT's runtime, GPU accelerator, and Google Tensor NPU runtime libraries
+ * out of their AARs, for arm64 as the rest. LiteRT opens them all from
+ * nativeLibraryDir.
  */
 abstract class LiteRtLibraries @Inject constructor(
     private val files: FileSystemOperations,
     private val archives: ArchiveOperations,
 ) : DefaultTask() {
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val aar: ConfigurableFileCollection
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val npu: ConfigurableFileCollection
-    @get:Input abstract val npuSha256: Property<String>
-    /**
-     * LiteRT's MediaTek dispatch library and compiler plugin, which LiteRT's
-     * releases do not ship: built from the same release's source and kept in
-     * vendor/litert-mediatek with their SHA-256 (README.md there).
-     */
-    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val mediatek: DirectoryProperty
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val aars: ConfigurableFileCollection
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun extract() {
-        val zip = npu.singleFile
-        val sha256 = MessageDigest.getInstance("SHA-256").digest(zip.readBytes()).joinToString("") { "%02x".format(it) }
-        check(sha256 == npuSha256.get()) { "${zip.name} has SHA-256 $sha256, not the ${npuSha256.get()} jetlink was built against" }
+        val libraries = listOf(
+            "libLiteRt.so",
+            "libLiteRtClGlAccelerator.so",
+            "libLiteRtDispatch_GoogleTensor.so",
+            "libLiteRtCompilerPlugin_google_tensor.so",
+        ).map { "jni/arm64-v8a/$it" }
         files.sync {
-            from(archives.zipTree(aar.singleFile)) {
-                include("jni/arm64-v8a/libLiteRt.so", "jni/arm64-v8a/libLiteRtClGlAccelerator.so")
-                eachFile { path = "arm64-v8a/$name" }
-            }
-            from(archives.zipTree(zip)) {
-                include(
-                    "google_tensor_runtime/src/main/jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so",
-                    "google_tensor_runtime/src/main/jni/arm64-v8a/libLiteRtCompilerPlugin_google_tensor.so",
-                )
-                eachFile { path = "arm64-v8a/$name" }
-                // the zip has them read-only, which the next sync could not replace
-                filePermissions { unix("rw-r--r--") }
-            }
-            from(mediatek.dir("arm64-v8a")) {
-                include("libLiteRtDispatch_MediaTek.so", "libLiteRtCompilerPlugin_MediaTek.so")
-                eachFile { path = "arm64-v8a/$name" }
+            aars.forEach { aar ->
+                from(archives.zipTree(aar)) {
+                    include(libraries)
+                    eachFile { path = "arm64-v8a/$name" }
+                }
             }
             includeEmptyDirs = false
             into(outputDir)
-        }
-        val sums = mediatek.file("SHA256SUMS").get().asFile.readLines().filter(String::isNotBlank).associate {
-            val (sum, name) = it.trim().split(Regex("\\s+"), limit = 2)
-            name.removePrefix("*").substringAfterLast('/') to sum
-        }
-        for (name in listOf("libLiteRtDispatch_MediaTek.so", "libLiteRtCompilerPlugin_MediaTek.so")) {
-            val file = outputDir.file("arm64-v8a/$name").get().asFile
-            val sha256 = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
-            check(sha256 == sums[name]) { "$name has SHA-256 $sha256, not the ${sums[name]} in vendor/litert-mediatek/SHA256SUMS" }
         }
     }
 }
 
 val liteRtLibraries = tasks.register<LiteRtLibraries>("liteRtLibraries") {
-    aar.from(litertAar)
-    npu.from(litertNpu)
-    // litert_npu_runtime_libraries_jit.zip of LiteRT v2.2.0
-    npuSha256.set("d6d160104f110e690f1c9b0c54ab3855af1a12e405dcc6e644dd7e3e1955aac4")
-    mediatek.set(rootDir.resolve("vendor/litert-mediatek"))
+    aars.from(litertAars)
     outputDir.set(layout.buildDirectory.dir("litert/jniLibs"))
 }
 

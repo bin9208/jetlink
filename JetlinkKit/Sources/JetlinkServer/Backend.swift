@@ -1,4 +1,5 @@
 import Foundation
+import JetlinkKit
 import JetlinkRegistry
 
 /// Progress of a build or a load: stage, fraction, message.
@@ -58,6 +59,16 @@ public protocol Engine: AnyObject {
   /// without what keeps the clocks up beside a comma's frames.
   func runIdle() throws
   func warm() throws -> String
+  /// Starts whatever of the model reads only the frame, which is staged, and
+  /// returns without waiting; the next `run()` does the rest. For an engine
+  /// that cannot (one plan, one session) this is nothing and `run()` is the
+  /// whole model, as it is when this was not called.
+  /// True when something was started.
+  @discardableResult
+  func runAhead() throws -> Bool
+  /// The frame was staged again since `runAhead()`: what it started is not
+  /// this frame's, and `run()` starts over.
+  func invalidateAhead()
   /// Logs the engine's own timing so far: a benchmark's end.
   func flushTiming()
   /// The last run's parts, in order, microseconds: LiteRT's copies to and
@@ -89,11 +100,6 @@ public protocol EngineBackend: AnyObject, Sendable {
   /// Runs carrot's auxiliary camera models beside the driving model, or nil
   /// for a backend that cannot (`AuxHub`).
   var aux: (any AuxBackend)? { get }
-  /// What the backend measures after a benchmark, beside the model: LiteRT's
-  /// NPU sweep on a MediaTek phone. `model` is the benchmarked model's ONNX.
-  /// Works in `directory`, says how far it is through `progress`, and
-  /// returns lines for the log. Nothing by default.
-  func afterBenchmark(model: URL?, directory: URL, progress: @escaping (String) -> Void) -> [String]
   /// The same runtime on the CPU, for checking an accelerator's results
   /// against (`EngineHost.compareWithReference`); nil when this already is
   /// the CPU or the backend has none.
@@ -115,10 +121,17 @@ public protocol EngineBackend: AnyObject, Sendable {
   func experimentBackends() -> [(name: String, backend: any EngineBackend)]
   /// The experiments this backend runs, for the log ("none" if none).
   var experimentName: String? { get }
+  /// What a model of `modelBytes` takes on disk with this backend, which a
+  /// download and a build check before they start; nil for a backend with
+  /// no estimate, where only the download's own check applies.
+  func storageNeed(modelBytes: Int64) -> StorageNeed?
+  /// Whether an artifact this backend's kind made can never load here again
+  /// (another runtime, an older preparation), from its sidecar; false when
+  /// the backend cannot tell.
+  func isStale(artifactMeta: [String: Any]) -> Bool
 }
 
 extension EngineBackend {
-  public func afterBenchmark(model: URL?, directory: URL, progress: @escaping (String) -> Void) -> [String] { [] }
   public func referenceBackend() -> (any EngineBackend)? { nil }
   public func probeAgainstReference(model: URL, directory: URL, progress: @escaping (String) -> Void) -> [String] { [] }
   public func profileOnAccelerator(model: URL, directory: URL, progress: @escaping (String) -> Void) -> [String] { [] }
@@ -132,12 +145,17 @@ extension Engine {
   public var accelerator: String { "" }
   public var coolsWhenIdle: Bool { false }
   public func runIdle() throws { try run() }
+  @discardableResult
+  public func runAhead() throws -> Bool { false }
+  public func invalidateAhead() {}
   public func flushTiming() {}
   public var phases: [(name: String, us: UInt32)] { [] }
 }
 
 extension EngineBackend {
   public var aux: (any AuxBackend)? { nil }
+  public func storageNeed(modelBytes: Int64) -> StorageNeed? { nil }
+  public func isStale(artifactMeta: [String: Any]) -> Bool { false }
 
   public func tag() -> String {
     "\(name)\(sanitize(runtimeVersion)).\(deviceTag())"

@@ -79,76 +79,6 @@ import Testing
     #expect(file.count("CAST") == 3)
     let out = try Self.run(file, ["h": [-2, 0.5, 1, 3], "img": [0, 1, 2, 255]])["o"]!
     #expect(out == [0, 1.5, 3, 258])
-
-    // For an NPU, img is a FLOAT32 input of the same values and its Casts go:
-    // MediaTek's APU cannot CAST uint8, and one left to the GPU beside it
-    // failed the compiled model.
-    let (npu, report) = try g.convert(forNPU: true)
-    #expect(npu.inputs.map { npu.tensors[$0].type } == [TFLite.TensorType.float16.rawValue, TFLite.TensorType.float32.rawValue])
-    #expect(npu.count("CAST") == 2 && report.lowerings["uint8 inputs as FLOAT32"] == 1)
-    #expect(try Self.run(npu, ["h": [-2, 0.5, 1, 3], "img": [0, 1, 2, 255]])["o"]! == [0, 1.5, 3, 258])
-
-    // or FLOAT16 ones, half the bytes, behind a CAST: 0...255 are exact
-    let (half, halfReport) = try g.convert(forNPU: true, imagesFloat16: true)
-    #expect(half.inputs.map { half.tensors[$0].type } == [TFLite.TensorType.float16.rawValue, TFLite.TensorType.float16.rawValue])
-    #expect(halfReport.lowerings["uint8 inputs as FLOAT16"] == 1)
-    #expect(try Self.run(half, ["h": [-2, 0.5, 1, 3], "img": [0, 1, 2, 255]])["o"]! == [0, 1.5, 3, 258])
-  }
-
-  /// Light Speed 2's image queue in small: a rank-5 queue sliced along its
-  /// frames, a new frame concatenated, the first batch row taken. For the
-  /// NPU the views merge as few axes as it takes (no axis longer than a
-  /// merged pair), and compute what the GPU's do.
-  @Test func rankFiveQueueViewsStaySmallForTheNPU() throws {
-    var g = OnnxGraphBuilder()
-    g.input("q", Self.f32, [2, 5, 6, 4, 8])
-    g.input("new", Self.f32, [2, 1, 6, 4, 8])
-    g.int64("s1", [1])
-    g.int64("e5", [5])
-    g.int64("ax1", [1])
-    g.int64("s0", [0])
-    g.int64("e1", [1])
-    g.int64("ax0", [0])
-    g.node("Slice", ["q", "s1", "e5", "ax1"], ["kept"])
-    g.node("Concat", ["kept", "new"], ["next"], [.int("axis", 1)])
-    g.node("Slice", ["next", "s0", "e1", "ax0"], ["first"])
-    g.output("next", Self.f32, [2, 5, 6, 4, 8])
-    g.output("first", Self.f32, [1, 5, 6, 4, 8])
-    let gpu = try g.convert().file
-    let npu = try g.convert(forNPU: true).file
-    let longest = npu.tensors.filter { $0.buffer == 0 }.map { $0.shape.max() ?? 0 }.max()!
-    // the graph's own 4-D edge view [2, 30, 4, 8] is the longest; the GPU's
-    // views run to 6 * 4 * 8 and more
-    #expect(longest <= 5 * 6)
-    #expect(gpu.tensors.filter { $0.buffer == 0 }.map { $0.shape.max() ?? 0 }.max()! > longest)
-    var v = SeededValues(seed: 31)
-    let inputs = ["q": v(2 * 5 * 6 * 4 * 8), "new": v(2 * 6 * 4 * 8)]
-    let a = try Self.run(gpu, inputs)
-    let b = try Self.run(npu, inputs)
-    #expect(a["next"]! == b["next"]! && a["first"]! == b["first"]!)
-  }
-
-  /// A stateful graph's image queue for an NPU: the uint8 queue comes in and
-  /// goes back out, through a Cast to uint8, all FLOAT32 with no CAST.
-  @Test func anImageQueueStaysFloatForTheNPU() throws {
-    var g = OnnxGraphBuilder()
-    g.input("q", DataType.uint8, [1, 2, 4])
-    g.input("frame", DataType.uint8, [1, 1, 4])
-    g.node("Cast", ["q"], ["qf"], [.int("to", 1)])
-    g.node("Cast", ["frame"], ["ff"], [.int("to", 1)])
-    g.int64("starts", [1])
-    g.int64("ends", [2])
-    g.int64("axes", [1])
-    g.node("Slice", ["qf", "starts", "ends", "axes"], ["kept"])
-    g.node("Concat", ["kept", "ff"], ["nextf"], [.int("axis", 1)])
-    g.node("Cast", ["nextf"], ["next_q"], [.int("to", 2)])
-    g.output("next_q", DataType.uint8, [1, 2, 4])
-    let (file, report) = try g.convert(forNPU: true)
-    #expect(file.count("CAST") == 0)
-    #expect((file.inputs + file.outputs).allSatisfy { file.tensors[$0].type == TFLite.TensorType.float32.rawValue })
-    #expect(report.lowerings["uint8 outputs as FLOAT32"] == 1 && report.lowerings["uint8 Casts kept FLOAT32"] == 1)
-    let out = try Self.run(file, ["q": [1, 2, 3, 4, 5, 6, 7, 8], "frame": [9, 10, 11, 255]])["next_q"]!
-    #expect(out == [5, 6, 7, 8, 9, 10, 11, 255])
   }
 
   // MARK: convolution
@@ -320,47 +250,6 @@ import Testing
 
   // MARK: Gemm and MatMul
 
-  /// A long fp16 bias is a FLOAT32 constant, never FLOAT16 behind a
-  /// DEQUANTIZE: MediaTek's NeuroPilot wants a bias constant. A depthwise
-  /// convolution over 2048 channels is four of 512, joined.
-  @Test func longBiasesAreFloat32ConstantsAndWideDepthwiseSplits() throws {
-    var v = SeededValues(seed: 13)
-    let x = v(2048)
-    let dw = v(2048)
-    let b = v(2048)
-    let w = v(2048 * 8)
-    let gb = v(2048)
-    var g = OnnxGraphBuilder()
-    g.input("x", Self.f32, [1, 2048, 1, 1])
-    g.input("a", Self.f32, [1, 8])
-    g.fp16("dw", [2048, 1, 1, 1], dw)
-    g.fp16("b", [2048], b)
-    g.fp16("w", [2048, 8], w)
-    g.fp16("gb", [2048], gb)
-    g.node("Conv", ["x", "dw", "b"], ["c"], [.int("group", 2048)])
-    g.node("Gemm", ["a", "w", "gb"], ["y"], [.int("transB", 1)])
-    g.output("c", Self.f32, [1, 2048, 1, 1])
-    g.output("y", Self.f32, [1, 2048])
-    // The GPU's conversion runs the depthwise one whole.
-    #expect(try g.convert().file.count("DEPTHWISE_CONV_2D") == 1)
-    let (file, _) = try g.convert(forNPU: true)
-    let produced = Set(file.operators.flatMap(\.outputs))
-    let users = file.operators.filter { $0.op == "DEPTHWISE_CONV_2D" || $0.op == "FULLY_CONNECTED" }
-    #expect(file.count("DEPTHWISE_CONV_2D") == 4 && file.count("FULLY_CONNECTED") == 1 && file.count("CONCATENATION") == 1)
-    #expect(file.operators.filter { $0.op == "DEPTHWISE_CONV_2D" }.allSatisfy { file.tensors[$0.inputs[1]].shape == [1, 1, 1, 512] })
-    for o in users {
-      #expect(!produced.contains(o.inputs[2]) && file.tensors[o.inputs[2]].type == TFLite.TensorType.float32.rawValue)
-    }
-    let a = v(8)
-    let out = try Self.run(file, ["x": x, "a": a])
-    // the weights and biases are stored fp16
-    let narrow = { (f: Float) in Float(Float16(f)) }
-    let c = (0..<2048).map { x[$0] * narrow(dw[$0]) + narrow(b[$0]) }
-    let y = (0..<2048).map { j in narrow(gb[j]) + Self.sum(8) { a[$0] * narrow(w[j * 8 + $0]) } }
-    #expect(maxError(out["c"]!, c) < 1e-4)
-    #expect(maxError(out["y"]!, y) < 1e-4)
-  }
-
   @Test func gemmIsFullyConnected() throws {
     var v = SeededValues(seed: 11)
     let a = v(2 * 64)
@@ -398,7 +287,7 @@ import Testing
     #expect(maxError(out["g3"]!, gemm({ wT[$1 * 64 + $0] }, { full[$0 * 32 + $1] })) < 1e-4)
   }
 
-  @Test func matmulByAConstantIsFullyConnected() throws {
+  @Test func matmulIsBatchMatmul() throws {
     var v = SeededValues(seed: 12)
     let x = v(2 * 3 * 5)
     let w = v(5 * 4)
@@ -413,23 +302,10 @@ import Testing
     g.node("MatMul", ["q", "k"], ["qk"])
     g.output("xw", Self.f32, [2, 3, 4])
     g.output("qk", Self.f32, [1, 2, 3, 3])
-    // For the GPU both are BATCH_MATMULs, the constant kept [K, N]; k is
-    // lifted to q's rank.
-    let gpu = try g.convert().file
-    #expect(gpu.count("BATCH_MATMUL") == 2 && gpu.count("FULLY_CONNECTED") == 0 && gpu.count("RESHAPE") == 1)
-    let gpuOut = try Self.run(gpu, ["x": x, "q": q, "k": k])
-    // For the NPU a constant right-hand side is a FULLY_CONNECTED on x
-    // flattened to [6, 5], its weight transposed to [N, K], reshaped back to
-    // [2, 3, 4]. Every BATCH_MATMUL's inputs share a rank, which MediaTek's
-    // NeuroPilot requires.
-    let (file, _) = try g.convert(forNPU: true)
-    #expect(file.count("BATCH_MATMUL") == 1)
-    #expect(file.count("FULLY_CONNECTED") == 1)
-    #expect(file.count("RESHAPE") == 3)
-    let fc = try #require(file.operators.first { $0.op == "FULLY_CONNECTED" })
-    #expect(file.tensors[fc.inputs[0]].shape == [6, 5] && file.tensors[fc.inputs[1]].shape == [4, 5])
-    let bmm = try #require(file.operators.first { $0.op == "BATCH_MATMUL" })
-    #expect(file.tensors[bmm.inputs[0]].shape.count == file.tensors[bmm.inputs[1]].shape.count)
+    let (file, _) = try g.convert()
+    #expect(file.count("BATCH_MATMUL") == 2)
+    // k is lifted to q's rank; the constant keeps [K, N].
+    #expect(file.count("RESHAPE") == 1)
     let out = try Self.run(file, ["x": x, "q": q, "k": k])
     let xw = (0..<24).map { (e: Int) -> Float in Self.sum(5) { x[(e / 4) * 5 + $0] * w[$0 * 4 + e % 4] } }
     let qk = (0..<18).map { (e: Int) -> Float in
@@ -438,32 +314,6 @@ import Testing
     }
     #expect(maxError(out["xw"]!, xw) < 1e-5)
     #expect(maxError(out["qk"]!, qk) < 1e-5)
-    #expect(maxError(gpuOut["xw"]!, xw) < 1e-5)
-    #expect(maxError(gpuOut["qk"]!, qk) < 1e-5)
-
-    // int8 weights: the FULLY_CONNECTED reads a DEQUANTIZE of an int8 [N, K]
-    // with one scale (MDLA takes no per-channel DEQUANTIZE); within the rounding of 127 steps.
-    let (int8, report) = try g.convert(forNPU: true, int8Weights: true)
-    let qfc = try #require(int8.operators.first { $0.op == "FULLY_CONNECTED" })
-    let deq = try #require(int8.operators.first { $0.outputs == [qfc.inputs[1]] })
-    let weight = int8.tensors[deq.inputs[0]]
-    #expect(deq.op == "DEQUANTIZE" && weight.type == TFLite.TensorType.int8.rawValue && weight.shape == [4, 5] && weight.scales.count == 1)
-    #expect(report.lowerings["int8 weights"] == 1)
-    let qOut = try Self.run(int8, ["x": x, "q": q, "k": k])
-    let bound = 5 * (w.map(abs).max()! / 127) * x.map(abs).max()!
-    #expect(maxError(qOut["xw"]!, xw) < bound)
-    #expect(maxError(qOut["qk"]!, qk) < 1e-5)
-
-    // fully int8, for timing: QUANTIZE, an int8 FULLY_CONNECTED (version 4)
-    // with an int8 weight of one scale per output channel, DEQUANTIZE;
-    // within the rounding of its fixed scales
-    let (full, fullReport) = try g.convert(forNPU: true, fullyInt8: true)
-    let ffc = try #require(full.operators.first { $0.op == "FULLY_CONNECTED" })
-    #expect(full.tensors[ffc.inputs[0]].type == TFLite.TensorType.int8.rawValue && full.tensors[ffc.outputs[0]].type == TFLite.TensorType.int8.rawValue)
-    #expect(full.tensors[ffc.inputs[1]].scales.count == 4 && ffc.version == 4 && full.count("QUANTIZE") == 1)
-    #expect(fullReport.lowerings["fully int8 FULLY_CONNECTEDs"] == 1)
-    let fOut = try Self.run(full, ["x": x, "q": q, "k": k])
-    #expect(maxError(fOut["xw"]!, xw) < 0.25)
   }
 
   // MARK: reductions and Softmax

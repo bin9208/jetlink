@@ -67,6 +67,18 @@ public struct ModelIndex: Sendable, Equatable {
   /// `refs`' keys in the index's order, as the Python dict keeps them, so
   /// "any ref with this oid" is the same ref on both sides.
   let refOrder: [String]
+  /// What comma's modeld gives a model's extra inputs at its commit, by ref:
+  /// `inputs`, {"behavior_cond": 1.0} in the behavior-conditioned ones.
+  public let inputs: [String: [String: Double]]
+
+  /// The extra inputs' values for the ONNX `oid`: by the ref when it names
+  /// that ONNX, else by the model listed for it, else by any ref of it that
+  /// has some. Empty when the index has none.
+  public func inputValues(ref: String?, oid: String) -> [String: Double] {
+    if let ref, refs[ref]?.oid == oid, let values = inputs[ref] { return values }
+    if let listed = listed(oid: oid), let values = inputs[listed.ref] { return values }
+    return refOrder.first { refs[$0]?.oid == oid && inputs[$0] != nil }.flatMap { inputs[$0] } ?? [:]
+  }
 
   public func pointer(ref: String) -> Pointer? {
     refs[ref]
@@ -104,9 +116,11 @@ public struct ModelIndex: Sendable, Equatable {
     }
     var refs: [String: Pointer] = [:]
     var refOrder: [String] = []
+    var inputs: [String: [String: Double]] = [:]
     for (ref, value) in object["refs"]?.object ?? JSONObject() {
       guard CacheLayout.isRef(ref), let found = pointer(value) else { continue }
       if refs.updateValue(found, forKey: ref) == nil { refOrder.append(ref) }
+      inputs[ref] = values(value["inputs"])
     }
     var sizes: [String: Int64] = [:]
     for (oid, value) in object["onnx"]?.object ?? JSONObject() {
@@ -144,7 +158,7 @@ public struct ModelIndex: Sendable, Equatable {
     }
     let named = object["default"]?.string
     let chosen = named.flatMap { listed.contains($0) ? $0 : nil }
-    return ModelIndex(models: models, refs: refs, sizes: sizes, default: chosen, refOrder: refOrder)
+    return ModelIndex(models: models, refs: refs, sizes: sizes, default: chosen, refOrder: refOrder, inputs: inputs)
   }
 
   /// `data.get('schema') == 1`, which Python also holds for 1.0 and True.
@@ -175,6 +189,19 @@ public struct ModelIndex: Sendable, Equatable {
   private static func size(_ value: JSON?) -> Int64? {
     guard case .int(let number) = value, number > 0 else { return nil }
     return number
+  }
+
+  /// A ref's `inputs`: names with a finite number each, nil for none.
+  private static func values(_ value: JSON?) -> [String: Double]? {
+    var out: [String: Double] = [:]
+    for (name, entry) in value?.object ?? JSONObject() {
+      switch entry {
+      case .int(let number): out[name] = Double(number)
+      case .double(let number) where number.isFinite: out[name] = number
+      default: continue
+      }
+    }
+    return out.isEmpty ? nil : out
   }
 
   /// `_text`: a string, else empty.

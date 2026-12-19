@@ -78,7 +78,7 @@ class ServerController(private val context: Context, private val scope: Coroutin
         }
     }
 
-    /** Lets the comma go, then stops the server: under the lock, so a start cannot fall between (upstream #38). */
+    /** Lets the comma go, then stops the server: under the lock, so a start cannot fall between. */
     suspend fun stop(usb: CommaUsb) = lifecycle.withLock {
         withContext(Dispatchers.IO) {
             usb.disconnect()
@@ -126,7 +126,7 @@ class ServerController(private val context: Context, private val scope: Coroutin
                     .onSuccess { state.value = it }
                     .onFailure { Log.w(TAG, "an unreadable snapshot: ${it.message}") }
             }
-            // only while the Logs screen shows them; the server keeps as many (upstream #38)
+            // only while the Logs screen shows them; the server keeps as many
             if (logLines.subscriptionCount.value > 0) logsAfter = readLogs(logsAfter)
             if (run.value != RunState.Serving) delay(250)
         }

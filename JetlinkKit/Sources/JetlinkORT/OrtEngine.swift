@@ -26,10 +26,13 @@ public struct SessionPlan: Sendable, Equatable {
   public let usesGPU: Bool
   /// Runs on the Neural Engine or an NPU, so the CPU keep-warm helps it.
   public let usesNeuralEngine: Bool
+  /// Whether this session can load natively through Core ML (decided at build
+  /// time in `sessions.json`; nil for legacy caches probes at load time).
+  public let native: Bool?
 
   public init(
     model: URL, provider: String?, options: [String: String] = [:], threads: Int = 1, label: String,
-    usesGPU: Bool = false, usesNeuralEngine: Bool = false
+    usesGPU: Bool = false, usesNeuralEngine: Bool = false, native: Bool? = nil
   ) {
     self.model = model
     self.provider = provider
@@ -38,13 +41,14 @@ public struct SessionPlan: Sendable, Equatable {
     self.label = label
     self.usesGPU = usesGPU
     self.usesNeuralEngine = usesNeuralEngine
+    self.native = native
   }
 
   /// A CoreML session on `computeUnits` ("CPUAndNeuralEngine", "CPUAndGPU"
   /// or "ALL"), with CoreML's compiled model kept in `cacheDirectory` so a
   /// load does not compile again. The provider options are the ones the
   /// Python backend passes (backends/ort/__init__.py).
-  public init(model: URL, computeUnits: String, cacheDirectory: URL?) {
+  public init(model: URL, computeUnits: String, cacheDirectory: URL?, native: Bool? = nil) {
     let neuralEngine = computeUnits == "CPUAndNeuralEngine" || computeUnits == "ALL"
     var options = [
       "ModelFormat": "MLProgram",
@@ -60,7 +64,7 @@ public struct SessionPlan: Sendable, Equatable {
     }
     self.init(
       model: model, provider: "CoreML", options: options, label: "CoreML(\(computeUnits))",
-      usesGPU: computeUnits == "CPUAndGPU" || computeUnits == "ALL", usesNeuralEngine: neuralEngine)
+      usesGPU: computeUnits == "CPUAndGPU" || computeUnits == "ALL", usesNeuralEngine: neuralEngine, native: native)
   }
 }
 
@@ -88,33 +92,47 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   /// Emptied by `close`: a closed engine its host still holds must not keep
   /// the NPU's contexts (carrot.59: BMRLNAP's four, "unloaded" for the
   /// benchmark's sweep, still took the room a variant needed, QNN error 1002).
-  private var chain: [OrtSession]
-  private var bindings: [[OrtBinding]] = []  // [parity][session]
+  private var chain: [any EngineSession]
+  private var bindings: [[any EngineBinding]] = []  // [parity][session]
+  /// How many of the chain's first sessions read only the frame, the state
+  /// the engine loops and what the sessions before them made: the vision
+  /// trunk, which `runAhead()` runs as soon as the frame is staged.
+  private var aheadCount = 0
+  /// Those sessions have run for the frame as staged.
+  private var aheadRan = false
   private let keepAlive: MetalKeepAlive?
   private let keepWarm: CPUKeepWarm?
   private let hint: PerformanceHint?
   private let usesNeuralEngine: Bool
 
   /// `keepAlive` keeps the GPU clocked up between frames, `keepCPUWarm` the
-  /// CPU; each only where a plan runs on that unit.
-  public init(plans: [SessionPlan], device: String, keepAlive: Bool = true, keepCPUWarm: Bool = true, sharedMemory: Bool = false) throws {
+  /// CPU; each only where a plan runs on that unit. When `nativeCoreML` is
+  /// true on Apple platforms, compiled single-subgraph Core ML sessions run
+  /// directly via Core ML instead of ONNX Runtime. `sharedMemory` asks for
+  /// the buffers in QNN's HTP shared memory.
+  public init(
+    plans: [SessionPlan], device: String, keepAlive: Bool = true, keepCPUWarm: Bool = true, nativeCoreML: Bool = true, sharedMemory: Bool = false
+  ) throws {
     self.device = device
-    var chain: [OrtSession] = []
+    var chain: [any EngineSession] = []
     for plan in plans {
-      chain.append(try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, threads: plan.threads))
+      if nativeCoreML, let native = CoreMLSession.make(plan: plan) {
+        chain.append(native)
+      } else {
+        chain.append(try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, threads: plan.threads, label: plan.label))
+      }
     }
     self.chain = chain
-    self.providers = plans.map(\.label)
+    self.providers = chain.map(\.label)
     // One NPU session over every buffer: they all live in QNN's HTP shared
     // memory, so a run moves no input, output or state between the CPU's
     // memory and the NPU's. Anything else, or a device that cannot, the heap.
     var allocator = HostAllocator.heap
     var shared = false
     if sharedMemory, chain.count == 1, plans[0].provider == "QNN", plans[0].usesNeuralEngine,
-      let probe = try? chain[0].sharedAlloc(64)
+      let session = chain[0] as? OrtSession, let probe = try? session.sharedAlloc(64)
     {
-      chain[0].sharedFree(probe)
-      let session = chain[0]
+      session.sharedFree(probe)
       allocator = HostAllocator(allocate: { try session.sharedAlloc($0) }, free: { session.sharedFree($0) })
       shared = true
     }
@@ -171,9 +189,9 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   /// other way round. The next_state_ output has no buffer of its own.
   private func rebind(_ pairs: [(input: String, output: String)]) throws {
     let outputOf = Dictionary(uniqueKeysWithValues: pairs.map { ($0.output, $0.input) })
-    var sets: [[OrtBinding]] = []
+    var sets: [[any EngineBinding]] = []
     for p in 0..<(pairs.isEmpty ? 1 : 2) {
-      var set: [OrtBinding] = []
+      var set: [any EngineBinding] = []
       for session in chain {
         let ins = session.inputs.map { ($0, buffer($0.name, parity: p)!) }
         let outs = session.outputs.map { spec -> (TensorSpec, UnsafeMutableRawPointer) in
@@ -181,16 +199,58 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
           // writes the buffer the state_ input reads next run
           return (spec, buffer(input, parity: p ^ 1)!)
         }
-        set.append(try OrtBinding(session: session, inputs: ins, outputs: outs, shared: usesSharedMemory))
+        if usesSharedMemory, let session = session as? OrtSession {
+          set.append(try OrtBinding(session: session, inputs: ins, outputs: outs, shared: true))
+        } else {
+          set.append(try session.bind(inputs: ins, outputs: outs))
+        }
       }
       sets.append(set)
     }
     bindings = sets
+    // what may run on the frame alone: a looped state_ input is the engine's own
+    var known = Set(pairs.map(\.input) + [ModelConstants.statefulFrame])
+    var count = 0
+    for session in chain {
+      guard session.inputs.allSatisfy({ known.contains($0.name) }) else { break }
+      known.formUnion(session.outputs.map(\.name))
+      count += 1
+    }
+    // a chain that is all trunk has nothing left to wait for the request with
+    aheadCount = count < chain.count ? count : 0
+    aheadRan = false
+  }
+
+  /// The trunk now, on the frame as staged: its sessions run here, on the
+  /// caller's thread, and `run()` then runs only the rest. A comma that sends
+  /// its frame ahead of the request (FRAME_PART) has the trunk done, or under
+  /// way, by the time the request and its inputs come.
+  @discardableResult
+  public override func runAhead() throws -> Bool {
+    guard aheadCount > 0, !aheadRan, !isClosed else { return false }
+    keepAlive?.pulse()
+    keepWarm?.workStarted()
+    defer { keepWarm?.workEnded() }
+    for binding in bindings[parity].prefix(aheadCount) {
+      try binding.run()
+    }
+    aheadRan = true
+    return true
+  }
+
+  public override func invalidateAhead() {
+    aheadRan = false
+  }
+
+  /// The trunk read the state as it was: it runs again on the reset one.
+  public override func stateDidReset() {
+    aheadRan = false
   }
 
   public override func run() throws {
     keepAlive?.pulse()
-    keepWarm?.pulse()
+    keepWarm?.workStarted()
+    defer { keepWarm?.workEnded() }
     do {
       try super.run()
     } catch {
@@ -208,7 +268,9 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   }
 
   public override func execute() throws {
-    for binding in bindings[parity] {
+    let done = aheadRan ? aheadCount : 0
+    aheadRan = false
+    for binding in bindings[parity].dropFirst(done) {
       try binding.run()
     }
   }

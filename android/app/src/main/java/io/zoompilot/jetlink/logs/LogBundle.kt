@@ -17,8 +17,8 @@ import java.util.Locale
 /**
  * One text file to analyse a phone's problem with: the phone and the
  * choices that shape a build, Jetlink's own log, and everything this
- * process wrote to Android's log, where LiteRT, its vendor plugins
- * (MediaTek's NeuroPilot, Google Tensor) and QNN say why an NPU took no
+ * process wrote to Android's log, where LiteRT, its Google Tensor
+ * plugin and QNN say why an NPU took no
  * model. An app may read its own lines of the log without any permission.
  */
 object LogBundle {
@@ -34,7 +34,7 @@ object LogBundle {
         appendLine("== Jetlink ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${stamp()}")
         appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("soc: ${Chip.manufacturer} ${Chip.model} = ${Chip.name}")
-        appendLine("npu: qualcomm=${Chip.isQualcomm} hexagon=${Chip.hexagon} tensor=${Chip.hasTensorNpu} mediatek=${Chip.hasMediaTekNpu}")
+        appendLine("npu: qualcomm=${Chip.isQualcomm} hexagon=${Chip.hexagon} tensor=${Chip.hasTensorNpu}")
         appendLine("processor: ${processor.title} (${processor.device}), runs ${processor.resolved().title} (${processor.resolved().device})")
         appendLine("fingerprint: ${Build.FINGERPRINT}")
         val zones = ThermalZones()

@@ -28,9 +28,15 @@ public struct PreparedModel: Sendable {
 /// server builds and tests without it.
 public protocol ModelPreparer: Sendable {
   func readSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec
-  /// Writes the parts into `directory` in the device's layout.
-  func prepare(model: URL, into directory: URL, layout: CoreMLPreparation.Layout, cacheKey: @escaping (String) -> String) throws
-    -> PreparedModel
+  /// Writes the parts into `directory` in the device's layout, with the
+  /// rewrites the Neural Engine needs to take the policy when it runs there,
+  /// the policy's LayerNormalizations prescaled for fp16 when asked, and the
+  /// vision trunk in pieces of at most `visionWeightLimit` weight
+  /// bytes when one is given.
+  func prepare(
+    model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
+    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+  ) throws -> PreparedModel
   /// The same preparer trying these on the Hexagon NPU (the test app's).
   func with(experiments: Set<CoreMLPreparation.Experiment>) -> any ModelPreparer
 }
@@ -66,17 +72,19 @@ public struct ONNXPreparer: ModelPreparer {
       checkpoint: meta.modelCheckpoint)
   }
 
-  public func prepare(model: URL, into directory: URL, layout: CoreMLPreparation.Layout, cacheKey: @escaping (String) -> String) throws
-    -> PreparedModel
-  {
+  public func prepare(
+    model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
+    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+  ) throws -> PreparedModel {
     let report = try CoreMLPreparation.prepare(
-      source: model, into: directory, layout: layout, cacheKey: cacheKey, experiments: experiments,
-      chunkFrom: CoreMLPreparation.deviceChunkFrom(model: model))
+      source: model, into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,
+      prescaleLayerNorm: prescaleLayerNorm, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey,
+      experiments: experiments, chunkFrom: CoreMLPreparation.deviceChunkFrom(model: model))
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"
-    if layout == .aneWhole || layout == .hexagonWhole {
-      summary += "; for the whole Neural Engine: \(report.norms) policy LayerNormalization(s) prescaled, \(report.visionNorms) vision LayerNormalization(s) prescaled with their epsilon, \(report.stateIO) state queue(s) fp16 at the edge, \(report.int8Weights) weight(s) int8, \(report.guardedNorms) policy norm(s) row-guarded, \(report.safeNorms) norm(s) in fp16-safe form, \(report.heads) vision head node(s) in fp32, \(report.biasMasks) constant Softmax mask(s) as an fp16 bias, \(report.masks) Softmax mask fill(s) made finite"
+    if layout == .hexagonWhole {
+      summary += "; for the whole Hexagon NPU: \(report.norms) policy LayerNormalization(s) prescaled, \(report.visionNorms) vision LayerNormalization(s) prescaled with their epsilon, \(report.stateIO) state queue(s) fp16 at the edge, \(report.int8Weights) weight(s) int8, \(report.guardedNorms) policy norm(s) row-guarded, \(report.safeNorms) norm(s) in fp16-safe form, \(report.heads) vision head node(s) in fp32, \(report.biasMasks) constant Softmax mask(s) as an fp16 bias, \(report.finiteMasks) Softmax mask fill(s) made finite"
     }
     if report.flatGelus > 0 {
       summary += "; \(report.flatGelus) Gelu(s) between two Gemms without their reshapes"
@@ -94,6 +102,23 @@ public struct ONNXPreparer: ModelPreparer {
           summary += "; \(part.name)'s weights in \(data.lastPathComponent) for onnxruntime to map"
         }
       }
+    }
+    if report.norms > 0 && layout != .hexagonWhole {
+      summary += "; \(report.norms) policy LayerNormalization(s) prescaled for fp16"
+    }
+    if layout == .aneWhole {
+      summary += "; \(report.heads) vision head node(s) in fp32 for the whole Neural Engine"
+    }
+    if policyOnNeuralEngine {
+      summary +=
+        "; for the policy on the Neural Engine: \(report.masks) attention mask(s) as Add, \(report.folds) MatMul(s) folded to three axes, "
+        + "\(report.slices) constant Gather(s) as Slice, \(report.sources) Slice(s) of a Concat read from its input, \(report.halved) policy input(s) and output(s) as fp16"
+    }
+    let vision = report.parts.filter { $0.name.hasPrefix("vision") }
+    if vision.count > 1 {
+      summary +=
+        "; the vision trunk in \(vision.count) pieces for the Neural Engine, "
+        + vision.map { "\($0.weightBytes / 1_000_000) MB" }.joined(separator: ", ")
     }
     return PreparedModel(
       parts: report.parts.map { PreparedModel.Part(name: $0.name, file: $0.url.lastPathComponent, weightBytes: $0.weightBytes) },
