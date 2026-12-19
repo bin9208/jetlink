@@ -667,16 +667,19 @@ public enum KnownModels {
       sha256: "27760d1f4b506c4003d8e9a3b802b5c7eb755762c723b09056dbf0f9ad4cc9f7", bytes: 793_583_033,
       name: "LS2 Nav v2 A0 (carrot)", shortName: "LS2N-A0",
       url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=4548806a63b5447f9674e6365772b5b2&fid=4548806a63b5447f9674e6365772b5b2&open=normal&ep="),
-    // xC25: T6w5 with a second copy of its last residual branch, retrained in
-    // the sim to finish low-speed turns (R2c), mixed into the steering output
-    // only where the road bends (1/m 0.015 to 0.03) and below 25 to 30 km/h.
-    // It passed the sim gates, but the first drive (2026-12-17, 8 Gen 2)
-    // turned late and too little and nearly met a median post, so it is last
-    // and its name says so: not for driving, only for finding out why.
+    // L10B: LS2 Nav v2 A0 trained on in closed loop (residual rounds L2-L10):
+    // sim targets that keep the lane centre in curves instead of the inside,
+    // that move over for stopped cars (OBJOFF, 2.8 m), and frames where a lead
+    // car leaves the lane. Sim vs LNA0: sharp-curve inside 21.1 -> 10.8 cm,
+    // curve 13.6 -> 10.0, lane centre at 20-35 km/h 12.3 -> 6.7 cm, pull
+    // toward a lead leaving -14 %; passing room and turns about LNA0's; Tucson
+    // left turns 0.95 -> 0.90 of the driver's. Same graph as LNA0, test only.
+    // Same settings as v8. Not driven yet (2026-12-19). xC25 (d4111c9d, not
+    // for driving) left the list here; Split.copiedModels still prepares it.
     Known(
-      sha256: "d4111c9dccfb5f718ab4e6d3ad0d5f6b1c4255feba2a2f536b76a5ad8664c02e", bytes: 843_445_490,
-      name: "N16 KR xC25 (주행 금지·회전 부족)", shortName: "N16-xC25",
-      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=ce4d2cbadb824e4e8dde77e7b7294d47&fid=ce4d2cbadb824e4e8dde77e7b7294d47&open=normal&ep="),
+      sha256: "5f6ce9e2e401edb76171957b3f5d424a3590dc481b49653a327532c8f418f117", bytes: 793_583_033,
+      name: "LS2 Nav L10B (carrot)", shortName: "LS2N-L10B",
+      url: "https://lunabox.myqnapcloud.com/share.cgi?ssid=bee3c7ad1c6a4db595ee257c8c4dadcb&fid=bee3c7ad1c6a4db595ee257c8c4dadcb&open=normal&ep="),
   ]
 
   /// How long a download from carrot's model library may wait for data, and
