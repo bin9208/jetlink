@@ -90,6 +90,21 @@ class CommaUsb(private val context: Context) {
         Log.i(TAG, "comma attached: ${device.deviceName}, endpoints ${hex(bulkIn.address)} in, ${hex(bulkOut.address)} out")
     }
 
+    /**
+     * Android's answer to the permission prompt. Opening on it whatever it
+     * said asked again at once after a refusal, a prompt that would not go
+     * away (upstream #38): a refusal is not asked again until the comma is
+     * plugged in again.
+     */
+    @Synchronized
+    fun permissionResult(granted: Boolean) {
+        if (granted) {
+            connect()
+        } else {
+            fail("Jetlink was not allowed to use the comma; plug it in again to be asked again")
+        }
+    }
+
     /** Lets the gadget go: the server first, so nothing uses the descriptor when it closes. */
     @Synchronized
     fun disconnect() {

@@ -23,7 +23,7 @@ val jetlinkVersionCode: Int =
         .let { (it.getOrElse(0) { 0 } * 10000) + (it.getOrElse(1) { 0 } * 100) + it.getOrElse(2) { 0 } }
 
 /** Jetlink Carrot's build of this upstream version (bin9208/jetlink releases). */
-val carrotBuild = 92
+val carrotBuild = 93
 
 android {
     namespace = "io.zoompilot.jetlink"
@@ -198,7 +198,9 @@ abstract class SwiftBuild @Inject constructor(private val exec: ExecOperations) 
         val out = outputDir.get().asFile
         val prebuiltDir = prebuilt.orNull
         if (prebuiltDir != null) {
-            check(File(prebuiltDir, "arm64-v8a/libjetlink.so").isFile) { "$prebuiltDir has no arm64-v8a/libjetlink.so" }
+            for (library in listOf("libjetlink.so", "libJetlinkQnnHtpNoFusion.so")) {
+                check(File(prebuiltDir, "arm64-v8a/$library").isFile) { "$prebuiltDir has no arm64-v8a/$library" }
+            }
             File(prebuiltDir).copyRecursively(out, overwrite = true)
             return
         }
@@ -210,7 +212,7 @@ abstract class SwiftBuild @Inject constructor(private val exec: ExecOperations) 
 
 val swiftBuild = tasks.register<SwiftBuild>("swiftBuild") {
     val kit = rootDir.resolve("../JetlinkKit")
-    sources.from(kit.resolve("Package.swift"), fileTree(kit.resolve("Sources")))
+    sources.from(kit.resolve("Package.swift"), fileTree(kit.resolve("Sources")), rootDir.resolve("qnn/htp_no_activation_fusion.c"))
     onnxruntime.from(onnxruntimeAar)
     script.set(rootDir.resolve("scripts/swift-build.sh"))
     prebuilt.set(providers.gradleProperty("jetlink.prebuiltSwift"))

@@ -126,6 +126,11 @@ public enum CoreMLPreparation {
     /// A forecast merged onto the driving model in one graph with it, as up
     /// to carrot.83 (`Split.merged`): what the split is measured against.
     case mergedWhole = "merged-one-piece"
+    /// QNN's advanced activation fusion left on, as up to carrot.92: the
+    /// shim (android/qnn) bypassed, what the fusion-off NPU is measured
+    /// against. Upstream #38: fused, the fp16 NPU failed verify_parity on six
+    /// output slices on an SM8650 and passed with it off, an 8 Gen 2 too.
+    case activationFusion = "activation-fusion"
 
     public static func < (a: Experiment, b: Experiment) -> Bool { a.rawValue < b.rawValue }
 
@@ -149,7 +154,7 @@ public enum CoreMLPreparation {
     /// None, the merged model in one piece, then each swept experiment alone,
     /// then all three together.
     public static var combinations: [Set<Experiment>] {
-      [[], [.mergedWhole]] + swept.map { [$0] } + [[.foldLayerScale, .chunks3, .noVisionPrescale]]
+      [[], [.mergedWhole], [.activationFusion]] + swept.map { [$0] } + [[.foldLayerScale, .chunks3, .noVisionPrescale]]
     }
   }
 

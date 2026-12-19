@@ -55,8 +55,10 @@ class ServerService : LifecycleService() {
                             graph.usb.connect()
                             graph.hud.connect()
                         }
-                        CommaUsb.ACTION_PERMISSION -> graph.usb.connect()
-                        TurzxHud.ACTION_PERMISSION -> graph.hud.connect()
+                        CommaUsb.ACTION_PERMISSION ->
+                            graph.usb.permissionResult(intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                        TurzxHud.ACTION_PERMISSION ->
+                            graph.hud.permissionResult(intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
                         UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                             val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
                             graph.usb.detached(device)
@@ -126,8 +128,7 @@ class ServerService : LifecycleService() {
         holdWakeLock(false)
         graph.scope.launch(Dispatchers.IO) {
             graph.hud.stop()
-            graph.usb.disconnect()
-            graph.server.stop()
+            graph.server.stop(graph.usb)
         }
         super.onDestroy()
     }

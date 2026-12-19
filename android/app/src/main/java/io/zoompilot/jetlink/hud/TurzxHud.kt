@@ -81,6 +81,17 @@ class TurzxHud(
         }
     }
 
+    /** Android's answer to the permission prompt: after a refusal, not asked again until the panel is plugged in again. */
+    @Synchronized
+    fun permissionResult(granted: Boolean) {
+        if (granted) {
+            connect()
+        } else {
+            Log.w(TAG, "HUD: USB permission refused")
+            hudState.value = HudState.Failed("Jetlink was not allowed to use the HUD panel; plug it in again to be asked again")
+        }
+    }
+
     /** A device went away; stops the HUD if it was the panel. */
     @Synchronized
     fun detached(device: UsbDevice?) {

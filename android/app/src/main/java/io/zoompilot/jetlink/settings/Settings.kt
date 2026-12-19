@@ -185,6 +185,14 @@ val NPU_EXPERIMENTS = listOf<Triple<String, String, String>>(
         "norm-guard-hot-240", "가드 240 (넘치는 norm 18개만)",
         "위와 같고, fp16 한도 바로 아래인 240을 넘는 행을 줄입니다.",
     ),
+    // carrot.93-test: QNN's advanced activation fusion off by default (upstream
+    // #38: fused, the fp16 NPU failed parity on six slices on an SM8650 and an
+    // 8 Gen 2); this switch puts carrot.92's fused NPU back to compare.
+    Triple(
+        "activation-fusion", "QNN 활성화 결합 켜기 (carrot.92 방식)",
+        "carrot.93부터 NPU는 QNN의 advanced activation fusion을 끄고 컴파일합니다(CPU와 더 가깝게). " +
+            "켜면 carrot.92까지의 방식으로 되돌립니다. 비교용이며 바꾸면 모델을 다시 컴파일합니다.",
+    ),
     // int8 weights (carrot.41-test): N16 583 ms a run on a Galaxy Tab S9, QNN
     // leaving the widened MatMuls to the CPU, and further from the CPU's. Dropped.
     Triple(

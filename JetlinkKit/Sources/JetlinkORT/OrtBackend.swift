@@ -85,15 +85,21 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// (the uint8 images moved part of the graph to the CPU), 15 with the
   /// normalization folded alone, 16 with it and int8 weights the test app's
   /// experiments (tagged in the artifact's name), 17 with int8 alone (the fold put
-  /// N16's lead 8.4 m from the CPU's, not 2.1) and last. An artifact prepared under
-  /// another rebuilds.
+  /// N16's lead 8.4 m from the CPU's, not 2.1), 18 compiled with QNN's advanced
+  /// activation fusion off (android/qnn, upstream #38) and last; `htp`'s split
+  /// went from 5 to 6 for the same. An artifact prepared under another rebuilds.
   public var prepareVersion: Int {
     switch layout {
     case .plain: 6
     case .aneWhole: 8
-    case .hexagonWhole: 17
-    case .split, .whole: 5
+    case .hexagonWhole: 18
+    case .split, .whole: usesHTP ? 6 : 5
     }
+  }
+
+  /// Whether a session runs on the Hexagon NPU, which compiles under the shim.
+  var usesHTP: Bool {
+    sessions.contains { if case .htp = $0.unit { true } else { false } }
   }
 
   var usesCoreML: Bool {
@@ -245,7 +251,6 @@ public final class OrtBackend: EngineBackend {
     switch unit {
     case .htp:
       [
-        "backend_type": "htp",
         // burst holds the clocks up between frames, the counterpart of the
         // Mac's GPU keep-alive; sustained trades speed for less heat.
         "htp_performance_mode": keepAlive ? "burst" : "sustained_high_performance",
@@ -253,10 +258,22 @@ public final class OrtBackend: EngineBackend {
         "htp_graph_finalization_optimization_mode": "3",
         "enable_htp_fp16_precision": "1",
         "qnn_context_priority": "high",
-      ]
+      ].merging(htpBackend) { $1 }
     case .qnnGPU: ["backend_type": "gpu"]
     case .coreML, .cpu: [:]
     }
+  }
+
+  /// libQnnHtp.so through the shim that turns QNN's advanced activation fusion
+  /// off (android/qnn/htp_no_activation_fusion.c, upstream #38): fused, the
+  /// fp16 NPU failed verify_parity on six slices on an SM8650 and an 8 Gen 2.
+  /// The shim ships only in the Android app; elsewhere, and for the
+  /// `activation-fusion` experiment, QNN's own backend.
+  private var htpBackend: [String: String] {
+    #if os(Android)
+      if !experiments.contains(.activationFusion) { return ["backend_path": "libJetlinkQnnHtpNoFusion.so"] }
+    #endif
+    return ["backend_type": "htp"]
   }
 
   /// A session of `unit` on `model`, with today's options: the performance

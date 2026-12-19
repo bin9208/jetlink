@@ -150,10 +150,11 @@ import Testing
     #expect(try values(conv.inputs[1]) == [2, -0.015625])
   }
 
-  @Test("The sweep tries none, the merged model in one piece, each candidate alone, then all three together; never int8 or the flat Gelu")
+  @Test("The sweep tries none, the merged model in one piece, QNN's activation fusion back on, each candidate alone, then all three together; never int8 or the flat Gelu")
   func sweepsTheSpeedExperiments() {
     let sets = CoreMLPreparation.Experiment.combinations
-    #expect(sets == [[], [.mergedWhole], [.foldLayerScale], [.chunks3], [.noVisionPrescale], [.foldLayerScale, .chunks3, .noVisionPrescale]])
+    #expect(sets == [[], [.mergedWhole], [.activationFusion], [.foldLayerScale], [.chunks3], [.noVisionPrescale], [.foldLayerScale, .chunks3, .noVisionPrescale]])
+    #expect(CoreMLPreparation.Experiment.name([.activationFusion]) == "activation-fusion")
     #expect(CoreMLPreparation.Experiment.name([.foldLayerScale, .chunks3, .noVisionPrescale]) == "chunks-3+fold-layer-scale+no-vision-prescale")
     #expect(CoreMLPreparation.Experiment.name([.foldVisionPrescale]) == "fold-vision-prescale")
     #expect(CoreMLPreparation.Experiment.name([.policyNormGuard]) == "policy-norm-guard")
